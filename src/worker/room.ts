@@ -1,6 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
 import { Game, type GameSnapshot, type Placement, viewPlayer } from "../shared/game";
-import { CRYSTALS, STYLES, type ClientMessage, type ServerMessage } from "../shared/protocol";
+import { CRYSTALS, STYLES, type ClientMessage, type ServerMessage, VERSION } from "../shared/protocol";
 
 /** How long everyone gets to celebrate before the next board appears. */
 const CELEBRATION_MS = 6500;
@@ -222,7 +222,7 @@ export class Room extends DurableObject<Env> {
   }
 
   private lobby(game: Game): ServerMessage {
-    return { t: "lobby", taken: game.takenCrystals(), style: game.style };
+    return { t: "lobby", version: VERSION, taken: game.takenCrystals(), style: game.style };
   }
 }
 

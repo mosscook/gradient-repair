@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { labDistance } from "../src/shared/color";
+import { hexToLab, seenDifference, toSeen } from "../src/shared/color";
 import { Game, shuffled } from "../src/shared/game";
 import { AUTHORED_LEVELS, SAME_COLOR, fits, getLevel } from "../src/shared/levels";
 import type { Placement } from "../src/shared/game";
@@ -129,7 +129,7 @@ describe("players", () => {
 });
 
 describe("winning", () => {
-  it.each([0, 1, 4, 5])("level %i can be finished with ordinary moves, and only the last one wins", (n) => {
+  it.each(Array.from({ length: AUTHORED_LEVELS + 10 }, (_, i) => i))("level index %i can be finished with ordinary moves, and only the last one wins", (n) => {
     const { game } = twoPlayers(n);
     solve(game, 0, 2);
     expect(game.won).toBe(false);
@@ -160,16 +160,30 @@ describe("winning", () => {
 describe("levels", () => {
   const all = Array.from({ length: AUTHORED_LEVELS + 10 }, (_, i) => getLevel(i));
 
-  it.each(all.map((l) => [l.index + 1, l] as const))("level %i has colors that are either clearly different or the same", (_, l) => {
+  it.each(all.map((l) => [l.index + 1, l] as const))("level %i has no two tiles that are hard to tell apart", (_, l) => {
     const close: string[] = [];
-    for (let a = 0; a < l.colors.length; a++) {
-      for (let b = a + 1; b < l.colors.length; b++) {
-        const d = labDistance(l.colors[a]!, l.colors[b]!);
-        if (d > 0.001 && d < 0.016) close.push(`${a}-${b}:${d.toFixed(4)}`);
+    for (let a = 0; a < l.seen.length; a++) {
+      for (let b = a + 1; b < l.seen.length; b++) {
+        const d = seenDifference(l.seen[a]!, l.seen[b]!);
+        if (d > 0.01 && d < 4.4) close.push(`${a}-${b}:${d.toFixed(1)}`);
       }
     }
     expect(close).toEqual([]);
-    expect(SAME_COLOR).toBeLessThan(0.016);
+    expect(SAME_COLOR).toBeLessThan(4.4);
+  });
+
+  it("gives every tile its own place, except on the first level where whole columns match", () => {
+    for (const l of all.slice(1)) {
+      const twins = l.seen.flatMap((_, a) => l.seen.flatMap((_, b) => (a < b && fits(l, a, b) ? [`${l.index + 1}: ${a}-${b}`] : [])));
+      expect(twins).toEqual([]);
+    }
+  });
+
+  it("measures color difference the way the published CIEDE2000 examples do", () => {
+    expect(seenDifference([50, 2.6772, -79.7751], [50, 0, -82.7485])).toBeCloseTo(2.0425, 3);
+    expect(seenDifference([50, 2.5, 0], [73, 25, -18])).toBeCloseTo(27.1492, 3);
+    expect(seenDifference([60.2574, -34.0099, 36.2677], [60.4626, -34.1751, 39.4387])).toBeCloseTo(1.2644, 3);
+    expect(toSeen(hexToLab("#ffffff"))[0]).toBeCloseTo(100, 1);
   });
 
   it("starts every loose tile in a wrong place", () => {

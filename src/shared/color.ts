@@ -51,4 +51,47 @@ export function labToRgb(lab: Lab): Rgb {
   return labToRgbRaw(lab).map((v) => Math.min(1, Math.max(0, v))) as Rgb;
 }
 
-export const labDistance = (p: Lab, q: Lab) => Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]);
+/** A blended color in CIELAB, which is what the difference formula below works in. */
+export type Seen = [L: number, a: number, b: number];
+
+export function toSeen(lab: Lab): Seen {
+  const [r, g, b] = labToRgb(lab);
+  const f = (t: number) => (t > 216 / 24389 ? Math.cbrt(t) : (24389 / 27 / 116) * t + 16 / 116);
+  const x = f((0.4124564 * r + 0.3575761 * g + 0.1804375 * b) / 0.95047);
+  const y = f(0.2126729 * r + 0.7151522 * g + 0.072175 * b);
+  const z = f((0.0193339 * r + 0.119192 * g + 0.9503041 * b) / 1.08883);
+  return [116 * y - 16, 500 * (x - y), 200 * (y - z)];
+}
+
+/**
+ * How different two colors look to a person (CIEDE2000). Around 2 can only be seen
+ * with the two side by side, and 10 is obvious at a glance.
+ */
+export function seenDifference([L1, a1, b1]: Seen, [L2, a2, b2]: Seen): number {
+  const rad = Math.PI / 180;
+  const meanC7 = ((Math.hypot(a1, b1) + Math.hypot(a2, b2)) / 2) ** 7;
+  const g = 1.5 - 0.5 * Math.sqrt(meanC7 / (meanC7 + 25 ** 7));
+  const c1 = Math.hypot(a1 * g, b1);
+  const c2 = Math.hypot(a2 * g, b2);
+  const hue = (a: number, b: number) => (a === 0 && b === 0 ? 0 : (Math.atan2(b, a) / rad + 360) % 360);
+  const h1 = hue(a1 * g, b1);
+  const h2 = hue(a2 * g, b2);
+  const gray = c1 * c2 === 0;
+  let dh = gray ? 0 : h2 - h1;
+  if (dh > 180) dh -= 360;
+  if (dh < -180) dh += 360;
+  let h = h1 + h2;
+  if (!gray) {
+    if (Math.abs(h1 - h2) > 180) h += h < 360 ? 360 : -360;
+    h /= 2;
+  }
+  const L = (L1 + L2) / 2;
+  const c = (c1 + c2) / 2;
+  const t =
+    1 - 0.17 * Math.cos((h - 30) * rad) + 0.24 * Math.cos(2 * h * rad) + 0.32 * Math.cos((3 * h + 6) * rad) - 0.2 * Math.cos((4 * h - 63) * rad);
+  const dL = (L2 - L1) / (1 + (0.015 * (L - 50) ** 2) / Math.sqrt(20 + (L - 50) ** 2));
+  const dC = (c2 - c1) / (1 + 0.045 * c);
+  const dH = (2 * Math.sqrt(c1 * c2) * Math.sin((dh / 2) * rad)) / (1 + 0.015 * c * t);
+  const twist = -2 * Math.sqrt(c ** 7 / (c ** 7 + 25 ** 7)) * Math.sin(60 * rad * Math.exp(-(((h - 275) / 25) ** 2)));
+  return Math.sqrt(dL * dL + dC * dC + dH * dH + twist * dC * dH);
+}

@@ -1,5 +1,12 @@
 export const MAX_PLAYERS = 4;
 
+/**
+ * Raise this whenever the levels, the rules or these messages change. A page left open
+ * from before an update then reloads itself instead of showing different colors than
+ * the server is checking.
+ */
+export const VERSION = 2;
+
 /** Crystals from simplest to most complex. The client owns their shapes and looks. */
 export const CRYSTALS = ["tetrahedron", "cube", "octahedron", "dodecahedron", "icosahedron", "triacontahedron"] as const;
 export type Crystal = (typeof CRYSTALS)[number];
@@ -57,7 +64,7 @@ export type Refusal = "anchor" | "reserved" | "empty" | "busy";
 
 export type ServerMessage =
   /** Sent before joining, so the picker can show which crystals are taken. */
-  | { t: "lobby"; taken: Crystal[]; style: Style }
+  | { t: "lobby"; version: number; taken: Crystal[]; style: Style }
   | { t: "refused"; why: "taken" | "full" }
   | { t: "welcome"; slot: number; game: GameView }
   | { t: "game"; game: GameView }

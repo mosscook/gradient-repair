@@ -1,5 +1,5 @@
 import qrcode from "qrcode-generator";
-import { CODE_PATTERN, CRYSTALS, type Crystal, type ServerMessage, type Style } from "../shared/protocol";
+import { CODE_PATTERN, CRYSTALS, type Crystal, type ServerMessage, type Style, VERSION } from "../shared/protocol";
 import { Connection } from "./connection";
 import { Controls } from "./controls";
 import { Lineup } from "./lineup";
@@ -173,6 +173,11 @@ document.querySelectorAll<HTMLElement>("[data-style]").forEach((b) =>
 function receive(m: ServerMessage) {
   switch (m.t) {
     case "lobby":
+      if (m.version !== VERSION && sessionStorage.getItem("reloadedFor") !== String(m.version)) {
+        sessionStorage.setItem("reloadedFor", String(m.version));
+        location.reload();
+        return;
+      }
       if (crystal) return;
       hideToast();
       openLineup();

@@ -1,4 +1,4 @@
-import { type Lab, fitGamut, hexToLab, labDistance } from "./color";
+import { type Lab, type Seen, fitGamut, hexToLab, seenDifference, toSeen } from "./color";
 
 export interface Level {
   index: number;
@@ -6,16 +6,18 @@ export interface Level {
   rows: number;
   /** Target color of every cell, row by row. Tile n is the tile that belongs in cell n. */
   colors: Lab[];
+  /** The same colors in the form used to compare them. */
+  seen: Seen[];
   /** Cells that start correct and stay put. */
   anchors: Set<number>;
 }
 
 /**
- * Two colors closer than this look the same, so either tile is accepted in either
- * place. Without it a straight gradient would have a hidden "right" order that
- * nobody could see.
+ * Tiles closer than this look the same, so either one is accepted in either place.
+ * Without it a board could look finished and not count. The tests make sure that
+ * tiles are either this close or clearly further apart.
  */
-export const SAME_COLOR = 0.011;
+export const SAME_COLOR = 3;
 
 type AnchorStyle = "top" | "sides" | "frame" | "dashes" | "studs" | "corners";
 
@@ -38,23 +40,23 @@ const line = (step: [number, number], ...stops: string[]): Gradient => ({ kind: 
 const mesh = (...rows: string[]): Gradient => ({ kind: "mesh", grid: rows.map((r) => r.split(" ")) });
 
 /**
- * These colors were tuned so that no two cells of a 12 by 9 board look nearly
- * alike. Run the level tests after changing any of them.
+ * These colors were tuned so that every two cells of a 12 by 9 board can be told
+ * apart by eye. Run the level tests after changing any of them.
  */
 const MESHES: Gradient[] = [
-  mesh("#ea4050 #d9d838 #f6fba5", "#b81e83 #dd8299 #88dca1", "#740884 #213aff #1dc9d7"),
-  mesh("#085987 #2ee4fb #e2c8ee", "#3d42d4 #8870e9 #22c54d", "#d925aa #ec8e57 #efdc2e"),
-  mesh("#e5d96d #f15667 #ab096b", "#72ffbc #cdb9d1 #8928aa", "#169b9b #089af6 #153052"),
-  mesh("#300875 #4391eb #89d6f7", "#944571 #f0a4e7 #8ed077", "#d56a59 #f9b71f #fffc77"),
-  mesh("#cfadde #a57ef9 #143ebf", "#ff7a59 #d24780 #65addd", "#ded44f #6dbf75 #2a6e57"),
+  mesh("#e90606 #d0b912 #fffbe1", "#8e0642 #cc7cbb #9ad5e2", "#0b0621 #3945b8 #108ce8"),
+  mesh("#065b57 #58e9ff #ffffdc", "#0c2171 #745a6b #388a18", "#fd43e8 #d83c41 #ff8112"),
+  mesh("#dfa51d #e96939 #c41548", "#dafaa9 #d0b0bd #8c5d99", "#13c4bf #2395d8 #0d2976"),
+  mesh("#060657 #50a2e0 #56fff7", "#992889 #dd9faa #6c9a6c", "#e13343 #f39c0f #ffff2f"),
+  mesh("#ffa8b1 #ca6aff #1406e5", "#ff9f07 #ad4f49 #4ba2c6", "#f3fc1e #648439 #144347"),
 ];
 
 const SPECS: LevelSpec[] = [
   { size: [4, 3], gradient: line([1, 0], "#ff6b6b", "#ffc857", "#5fcf94", "#3a8fe0"), anchors: "top" },
-  { size: [5, 4], gradient: line([1, 1], "#ffdd55", "#ff6f91", "#5b3fc4"), anchors: "sides" },
+  { size: [5, 4], gradient: mesh("#eae939 #fd9b54 #f05673", "#23b08f #469fee #5246c4"), anchors: "sides" },
   { size: [5, 4], gradient: mesh("#ff5d73 #ffe066", "#4a3fc0 #2fd0b0"), anchors: "dashes" },
   { size: [6, 4], gradient: MESHES[1]!, anchors: "dashes" },
-  { size: [6, 5], gradient: line([2, 1], "#123c8c", "#2fc0d0", "#ffe58a", "#ff7a4f", "#a02468"), anchors: "sides" },
+  { size: [6, 5], gradient: mesh("#0d6fec #57c5ce #ffffaf", "#b61072 #b75a30 #ffb3d2"), anchors: "sides" },
   { size: [7, 5], gradient: MESHES[0]!, anchors: "dashes" },
   { size: [7, 6], gradient: MESHES[2]!, anchors: "dashes" },
   { size: [8, 6], gradient: MESHES[3]!, anchors: "studs" },
@@ -152,11 +154,12 @@ export function getLevel(index: number): Level {
   let level = cache.get(index);
   if (!level) {
     const { size: [cols, rows], gradient, anchors } = specFor(index);
-    level = { index, cols, rows, colors: paint(gradient, cols, rows), anchors: anchorCells(anchors, cols, rows) };
+    const colors = paint(gradient, cols, rows);
+    level = { index, cols, rows, colors, seen: colors.map(toSeen), anchors: anchorCells(anchors, cols, rows) };
     cache.set(index, level);
   }
   return level;
 }
 
 export const fits = (level: Level, tile: number, cell: number) =>
-  tile === cell || labDistance(level.colors[tile]!, level.colors[cell]!) < SAME_COLOR;
+  tile === cell || seenDifference(level.seen[tile]!, level.seen[cell]!) < SAME_COLOR;

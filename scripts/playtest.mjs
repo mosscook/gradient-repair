@@ -122,7 +122,7 @@ check((await state(pads[2])).players.every((p) => p.held === null), "tapping aga
 // Everyone plays. Each robot finds a tile that is out of place, runs to it and carries it home.
 for (const page of pads) {
   await page.evaluate(() => {
-    const colorGap = (l, a, b) => Math.hypot(...[0, 1, 2].map((k) => l.colors[a][k] - l.colors[b][k]));
+    const sameColor = (l, a, b) => l.colors[a].every((v, k) => Math.abs(v - l.colors[b][k]) < 1e-6);
     let goal = null;
     let next = 0;
     let stuck = 0;
@@ -134,7 +134,7 @@ for (const page of pads) {
       if (!me || m.won) return { x: 0, y: 0 };
       const cells = m.board.tileOf;
       const { cols, anchors } = m.level;
-      const right = (t, c) => t >= 0 && (t === c || colorGap(m.level, t, c) < 0.011);
+      const right = (t, c) => t >= 0 && (t === c || sameColor(m.level, t, c));
       // Two robots can each hold the tile the other one needs. Whoever gives up steps aside for a moment.
       if (performance.now() < restUntil) return me.now.y < m.level.rows - 0.7 ? { x: 0, y: 0.6 } : { x: 0, y: 0 };
       if (goal !== null && ((me.held && (cells[goal] < 0 || right(cells[goal], goal))) || (!me.held && (cells[goal] < 0 || right(cells[goal], goal))) || stuck > 500)) goal = null;
