@@ -1,33 +1,24 @@
 import qrcode from "qrcode-generator";
-import { CODE_PATTERN, CRYSTALS, type Crystal, type ServerMessage, type Style, VERSION } from "../shared/protocol";
+import { CODE_PATTERN, type ServerMessage, VERSION } from "../shared/protocol";
+import { Backdrop } from "./backdrop";
 import { Connection } from "./connection";
-import { Controls } from "./controls";
-import { Lineup } from "./lineup";
+import { Gestures } from "./gestures";
+import { Joystick } from "./joystick";
 import { Match } from "./match";
 import { Sound } from "./sound";
-import { type Insets, Stage } from "./stage";
+import { type Insets, View } from "./view";
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 
-const NAMES: Record<Crystal, string> = {
-  tetrahedron: "Tetra",
-  cube: "Cube",
-  octahedron: "Octa",
-  dodecahedron: "Dodeca",
-  icosahedron: "Icosa",
-  triacontahedron: "Brilliant",
-};
-
-const stage = new Stage($<HTMLCanvasElement>("view"));
+const canvas = $<HTMLCanvasElement>("view");
+const view = new View(canvas);
 const sound = new Sound();
-const actionButton = $("action");
-const controls = new Controls($("touch"), $("stick"), $("knob"), () => match?.act());
+const joystick = new Joystick($("stick"), $("knob"), () => match?.actHere());
 
-let lineup: Lineup | null = new Lineup(stage);
+let backdrop: Backdrop | null = new Backdrop(view);
 let match: Match | null = null;
 let connection: Connection | null = null;
 let code = "";
-let crystal: Crystal | null = null;
 /** Identifies this tab to the room, so that a reload or a lost connection gets its place back. */
 const token = (() => {
   const saved = sessionStorage.getItem("token") ?? crypto.randomUUID?.() ?? Array.from(crypto.getRandomValues(new Uint32Array(4)), (n) => n.toString(36)).join("");
@@ -37,28 +28,28 @@ const token = (() => {
 
 // ---- Screens
 
-type Screen = "home" | "choose" | "play";
+type Screen = "home" | "play";
 
 function insets(screen: Screen): Insets {
+  const w = innerWidth;
   const h = innerHeight;
-  if (screen === "home") return { top: h * 0.2, bottom: Math.max(210, h * 0.3), left: 24, right: 24 };
-  if (screen === "choose") return { top: h * 0.24, bottom: h * 0.2, left: 24, right: 24 };
-  const portrait = innerHeight > innerWidth;
-  return { top: 72, bottom: portrait ? 170 : 34, left: portrait ? 12 : 70, right: portrait ? 12 : 70 };
+  const portrait = h > w;
+  if (screen === "home") return { top: h * 0.2, bottom: Math.max(250, h * 0.38), left: 32, right: 32 };
+  // In landscape the joystick sits beside the board, in portrait below it.
+  return portrait ? { top: 76, bottom: 196, left: 14, right: 14 } : { top: 28, bottom: 28, left: 168, right: 168 };
 }
 
 function show(screen: Screen) {
   document.body.dataset.screen = screen;
-  controls.enabled = screen === "play";
-  controls.release();
+  joystick.enabled = screen === "play";
+  joystick.release();
+  gestures.reset();
   frame();
 }
 
 function frame() {
-  const screen = document.body.dataset.screen as Screen;
-  const size = match ? match.level : { cols: 6, rows: 1 };
-  stage.show(size.cols, size.rows, insets(screen));
-  if (screen === "choose") placeCrystalButtons();
+  const { cols, rows } = (match ?? backdrop)!.level;
+  view.frame(cols, rows, insets(document.body.dataset.screen as Screen));
 }
 
 let toastTimer = 0;
@@ -66,15 +57,9 @@ function toast(text: string, ms = 3500) {
   clearTimeout(toastTimer);
   $("toast").textContent = text;
   $("toast").classList.add("on");
-  if (ms) toastTimer = window.setTimeout(() => $("toast").classList.remove("on"), ms);
+  if (ms) toastTimer = window.setTimeout(hideToast, ms);
 }
 const hideToast = () => $("toast").classList.remove("on");
-
-function openLineup() {
-  match?.dispose();
-  match = null;
-  lineup ??= new Lineup(stage);
-}
 
 // ---- Getting into a game
 
@@ -91,13 +76,7 @@ async function enter(next: string) {
   document.querySelectorAll(".code").forEach((el) => (el.textContent = code));
   drawQr();
   connection?.close();
-  connection = new Connection(code, {
-    up: () => {
-      if (crystal) connection!.send({ t: "join", token, crystal });
-    },
-    down: () => toast("Reconnecting", 0),
-    message: receive,
-  });
+  connection = new Connection(code, { up: () => {}, down: () => toast("Reconnecting", 0), message: receive });
 }
 
 $("start").addEventListener("click", async () => {
@@ -119,54 +98,13 @@ $<HTMLFormElement>("join").addEventListener("submit", (e) => {
 function leave() {
   connection?.close();
   connection = null;
-  crystal = null;
   code = "";
   history.replaceState(null, "", "/");
-  openLineup();
-  lineup!.setTaken([]);
-  setStyle("crystals");
+  match = null;
+  backdrop ??= new Backdrop(view);
+  hideToast();
   show("home");
 }
-
-// ---- Choosing a crystal
-
-for (const c of CRYSTALS) {
-  const b = document.createElement("button");
-  b.dataset.crystal = c;
-  b.appendChild(Object.assign(document.createElement("span"), { textContent: NAMES[c] }));
-  b.addEventListener("click", () => {
-    sound.unlock();
-    crystal = c;
-    connection?.send({ t: "join", token, crystal: c });
-  });
-  $("crystals").appendChild(b);
-}
-
-function placeCrystalButtons() {
-  for (const p of lineup?.places() ?? []) {
-    const b = $("crystals").querySelector<HTMLElement>(`[data-crystal="${p.crystal}"]`)!;
-    Object.assign(b.style, { left: `${p.left}px`, top: `${p.top}px`, width: `${p.width}px`, height: `${p.height}px` });
-  }
-}
-
-function setTaken(taken: Crystal[]) {
-  lineup?.setTaken(taken);
-  $("crystals").querySelectorAll("button").forEach((b) => {
-    const c = b.dataset.crystal as Crystal;
-    b.disabled = taken.includes(c);
-    b.firstElementChild!.textContent = b.disabled ? "Taken" : NAMES[c];
-  });
-}
-
-// The whole game shares one style, so the same switch is on the choosing screen and in the menu.
-function setStyle(style: Style) {
-  lineup?.setStyle(style);
-  $("choose-title").textContent = style === "droppers" ? "Choose your dropper" : "Choose your crystal";
-  document.querySelectorAll<HTMLElement>("[data-style]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.style === style)));
-}
-document.querySelectorAll<HTMLElement>("[data-style]").forEach((b) =>
-  b.addEventListener("click", () => connection?.send({ t: "style", style: b.dataset.style as Style })),
-);
 
 // ---- Messages from the room
 
@@ -178,72 +116,92 @@ function receive(m: ServerMessage) {
         location.reload();
         return;
       }
-      if (crystal) return;
-      hideToast();
-      openLineup();
-      setTaken(m.taken);
-      setStyle(m.style);
-      if (document.body.dataset.screen !== "choose") show("choose");
+      connection?.send({ t: "join", token });
       return;
-    case "refused":
-      crystal = null;
-      openLineup();
-      show("choose");
-      toast(m.why === "full" ? "Four people are already playing" : "Someone just took that crystal");
+    case "full":
+      leave();
+      toast("Four people are already playing");
       return;
     case "welcome":
       hideToast();
-      lineup?.dispose();
-      lineup = null;
-      match?.dispose();
-      match = new Match(stage, controls, sound, (msg) => connection?.send(msg), m.slot, m.game);
-      setStyle(m.game.style);
+      match = new Match(view, joystick, sound, (msg) => connection?.send(msg), m.slot, m.game, !match);
+      backdrop = null;
       show("play");
       levelChanged();
-      if (match.playerCount === 1 && m.game.level === 0) toast(`Friends can join with the code ${code}`, 6000);
       void keepAwake();
       return;
     default:
       match?.receive(m);
       if (m.t === "game") levelChanged();
-      if (m.t === "style") setStyle(m.style);
-      if (m.t === "won" && match) {
-        $("banner").textContent = "Gradient repaired!";
-        $("banner").classList.add("on");
-      }
+      if (m.t === "picked" && m.slot === match?.mySlot && hint === "tap") showHint("done");
   }
 }
 
 function levelChanged() {
   $("level").textContent = `Level ${match!.level.index + 1}`;
-  $("banner").classList.toggle("on", match!.won);
   frame();
+  if (match!.level.index === 0 && !match!.won && hint !== "done") showHint("tap");
 }
 
-// ---- Playing
+/** Two quiet lines on the first level say how the game is played. */
+let hint: "none" | "tap" | "done" = "none";
+function showHint(next: "tap" | "done") {
+  hint = next;
+  if (next === "tap") toast("Tap a tile to pick it up. Tap another to swap.", 12000);
+  else toast("Hold and drag to compare colors. Pinch to zoom.", 9000);
+}
 
-actionButton.addEventListener("pointerdown", (e) => {
-  e.preventDefault();
-  match?.act();
+// ---- Fingers on the board
+
+const gestures = new Gestures({
+  tap: (x, y) => match?.tap(x, y),
+  hold: (x, y) => match?.hold(x, y),
+  drag: (dx, dy) => match?.drag(dx, dy),
+  release: (vx, vy) => match?.release(vx, vy),
+  pinch: (scale, x, y, dx, dy) => {
+    if (match && !match.won) view.pinch(scale, x, y, dx, dy);
+  },
 });
-// Keyboard and VoiceOver presses arrive as clicks with no pointer behind them.
-actionButton.addEventListener("click", (e) => {
-  if (e.detail === 0) match?.act();
+
+canvas.addEventListener("pointerdown", (e) => {
+  if (!match || e.button !== 0) return;
+  canvas.setPointerCapture(e.pointerId);
+  sound.unlock();
+  gestures.down(e.pointerId, e.clientX, e.clientY);
 });
+canvas.addEventListener("pointermove", (e) => gestures.move(e.pointerId, e.clientX, e.clientY, e.timeStamp));
+canvas.addEventListener("pointerup", (e) => gestures.up(e.pointerId, e.timeStamp));
+canvas.addEventListener("pointercancel", (e) => gestures.up(e.pointerId, e.timeStamp, true));
+addEventListener("blur", () => gestures.reset());
+canvas.addEventListener(
+  "wheel",
+  (e) => {
+    e.preventDefault();
+    if (match && !match.won) view.pinch(Math.exp(-e.deltaY * (e.ctrlKey ? 0.01 : 0.002)), e.clientX, e.clientY);
+  },
+  { passive: false },
+);
+
+// Safari would otherwise answer a long press with its magnifier, and a pinch by zooming the page.
+for (const el of [canvas, $("stick")]) el.addEventListener("touchstart", (e) => e.preventDefault(), { passive: false });
+for (const type of ["gesturestart", "gesturechange", "dblclick", "contextmenu"]) document.addEventListener(type, (e) => e.preventDefault());
+
+// ---- Menu
 
 const menu = $<HTMLDialogElement>("menu");
 $("menu-open").addEventListener("click", () => {
   resetShuffle();
   $("mute").textContent = sound.muted ? "Sound on" : "Sound off";
-  controls.release();
-  controls.enabled = false;
+  joystick.release();
+  gestures.reset();
+  joystick.enabled = false;
   menu.showModal();
 });
 $("menu-close").addEventListener("click", () => menu.close());
 menu.addEventListener("click", (e) => {
   if (e.target === menu) menu.close();
 });
-menu.addEventListener("close", () => (controls.enabled = document.body.dataset.screen === "play"));
+menu.addEventListener("close", () => (joystick.enabled = document.body.dataset.screen === "play"));
 $("mute").addEventListener("click", () => {
   sound.setMuted(!sound.muted);
   $("mute").textContent = sound.muted ? "Sound on" : "Sound off";
@@ -276,50 +234,51 @@ function drawQr() {
   $("qr").innerHTML = qr.createSvgTag({ cellSize: 6, margin: 0, scalable: true });
 }
 
+// ---- Staying awake
+
 /** Stops the iPad from dimming while someone is thinking. */
 async function keepAwake() {
   if (!match || document.hidden) return;
   await navigator.wakeLock?.request("screen").catch(() => {});
 }
 document.addEventListener("visibilitychange", () => {
-  if (document.hidden) return;
+  if (document.hidden) return gestures.reset();
   void keepAwake();
   if (match) sound.unlock();
 });
 
-for (const type of ["gesturestart", "dblclick", "contextmenu"]) document.addEventListener(type, (e) => e.preventDefault());
-new ResizeObserver(() => frame()).observe($("view"));
-
 // ---- Drawing
 
-let shown = "";
-function advance(dt: number) {
-  stage.look.uTime.value += dt;
-  if (!match) return lineup?.update(dt);
-  match.update(dt);
-  const { label, ready } = match.action();
-  const carried = match.carried;
-  if (shown !== label + ready + carried) {
-    shown = label + ready + carried;
-    actionButton.style.setProperty("--carried", carried ?? "transparent");
-    actionButton.textContent = label;
-    actionButton.setAttribute("aria-disabled", String(!ready));
-  }
-}
+const advance = (dt: number) => (match ?? backdrop)?.update(dt);
+const draw = () => (match ?? backdrop)?.draw();
 
+let running = true;
 let last = performance.now();
-stage.renderer.setAnimationLoop((now) => {
-  const dt = Math.min(0.05, (now - last) / 1000);
+/** Goes up with every slow frame and down with every quick one. */
+let strain = 0;
+function tick(now: number) {
+  if (!running) return;
+  requestAnimationFrame(tick);
+  const took = now - last;
+  // Low Power Mode draws 30 frames a second on purpose, so only slower ones count.
+  // Frames over a quarter of a second are the page coming back from the background, not slow drawing.
+  if (took < 250) strain = Math.max(0, strain + (took > 40 ? 1 : -0.5));
+  if (strain > 45) {
+    strain = 0;
+    view.soften();
+  }
+  advance(Math.min(0.05, Math.max(0, took) / 1000));
   last = now;
-  advance(dt);
-  stage.render();
-});
+  draw();
+}
 
 if (location.hostname === "localhost") {
   // For the play-test script, which steps the game itself because its machine has no graphics card.
-  Object.assign(window, { playtest: { stage, advance, match: () => match } });
+  Object.assign(window, { playtest: { view, joystick, advance, draw, match: () => match, stop: () => (running = false) } });
 }
 
 show("home");
+new ResizeObserver(frame).observe(canvas);
+requestAnimationFrame(tick);
 const linked = location.pathname.slice(1).toUpperCase();
 if (CODE_PATTERN.test(linked)) void enter(linked);

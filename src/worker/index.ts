@@ -11,7 +11,8 @@ function randomCode(): string {
 export default {
   async fetch(request, env): Promise<Response> {
     const { pathname } = new URL(request.url);
-    const room = (code: string): DurableObjectStub<Room> => env.ROOM.getByName(code);
+    const rooms = env.ROOM as DurableObjectNamespace<Room>;
+    const room = (code: string) => rooms.getByName(code);
 
     if (pathname === "/api/rooms" && request.method === "POST") {
       for (let i = 0; i < 8; i++) {

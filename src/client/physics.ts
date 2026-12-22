@@ -1,11 +1,14 @@
-/** Movement on the board, in cells and seconds. It is meant to feel like scooting: quick to start, slow to stop, slidey in turns. */
+/** How a lens moves, in cells and seconds. It should feel like gel on glass: eager to go, slow to settle. */
 export interface Body {
   x: number;
   y: number;
   vx: number;
   vy: number;
-  /** True while the feet are braking against the direction of travel. */
-  skidding: boolean;
+}
+
+export interface Point {
+  x: number;
+  y: number;
 }
 
 export interface Arena {
@@ -13,90 +16,65 @@ export interface Arena {
   rows: number;
 }
 
-export interface Bump {
-  /** How hard the player just hit something, in cells per second. */
-  force: number;
-}
-
-const START_PUSH = 19;
+const START_PUSH = 17;
 const RUN_PUSH = 8;
-const SKID_BRAKE = 24;
-const COAST_BRAKE = 10.5;
 const TURN_GRIP = 5;
-const RIM = 0.28;
-const WALL_BOUNCE = 0.5;
-const BODY_RADIUS = 0.27;
-/** How hard overlapping friends push apart. It is weaker than running, so a run always gets through. */
-const SQUEEZE = 34;
+const GLIDE_DRAG = 2.4;
+const GLIDE_STOP = 1.4;
+/** The pull toward a finger or a tapped tile. A little under-damped, so it arrives with a wobble. */
+const PULL = 13;
+const PULL_DAMPING = 0.82;
+const PULL_LIMIT = 26;
+const EDGE = 0.42;
 
-/** Bigger boards get a faster run so that crossing them never feels like a chore. */
-export const topSpeed = (arena: Arena) => 3.9 + 0.23 * Math.min(12, arena.cols);
+/** Bigger boards get a faster lens, so crossing them never feels like a chore. */
+export const topSpeed = (arena: Arena) => 3.6 + 0.24 * arena.cols;
 
-export function moveBody(b: Body, input: { x: number; y: number }, carrying: boolean, arena: Arena, dt: number): Bump {
-  const push = Math.min(1, Math.hypot(input.x, input.y));
-  const speed = Math.hypot(b.vx, b.vy);
-  b.skidding = false;
-
-  if (push > 0.08) {
-    const dx = input.x / Math.hypot(input.x, input.y);
-    const dy = input.y / Math.hypot(input.x, input.y);
+/** `stick` pushes like a joystick. `goal` pulls to a point and wins when both are given. */
+export function moveBody(b: Body, stick: Point, goal: Point | null, arena: Arena, dt: number) {
+  const push = Math.min(1, Math.hypot(stick.x, stick.y));
+  if (goal) {
+    b.vx += ((goal.x - b.x) * PULL * PULL - 2 * PULL_DAMPING * PULL * b.vx) * dt;
+    b.vy += ((goal.y - b.y) * PULL * PULL - 2 * PULL_DAMPING * PULL * b.vy) * dt;
+    slow(b, PULL_LIMIT);
+  } else if (push > 0.06) {
+    const dx = stick.x / Math.hypot(stick.x, stick.y);
+    const dy = stick.y / Math.hypot(stick.x, stick.y);
     const along = b.vx * dx + b.vy * dy;
-    const reversing = speed > 1.6 && along < -0.25 * speed;
-    b.skidding = reversing;
-    const accel = reversing ? SKID_BRAKE : speed < 3 ? START_PUSH : RUN_PUSH;
+    const accel = along < 3 ? START_PUSH : RUN_PUSH;
     const grip = 1 - Math.exp(-TURN_GRIP * dt);
     b.vx += dx * accel * push * dt - (b.vx - dx * along) * grip;
     b.vy += dy * accel * push * dt - (b.vy - dy * along) * grip;
-    const limit = topSpeed(arena) * (carrying ? 0.86 : 1) * push;
-    const now = Math.hypot(b.vx, b.vy);
-    if (now > limit) {
-      const next = Math.max(limit, now - 16 * dt);
-      b.vx *= next / now;
-      b.vy *= next / now;
-    }
-  } else if (speed > 0) {
-    const next = Math.max(0, speed - COAST_BRAKE * dt);
-    b.vx *= next / speed;
-    b.vy *= next / speed;
-    b.skidding = speed > 3.2;
+    slow(b, Math.max(topSpeed(arena) * push, Math.hypot(b.vx, b.vy) - 14 * dt));
+  } else {
+    const speed = Math.hypot(b.vx, b.vy);
+    slow(b, Math.max(0, speed * Math.exp(-GLIDE_DRAG * dt) - GLIDE_STOP * dt));
   }
 
   b.x += b.vx * dt;
   b.y += b.vy * dt;
-  let force = 0;
-  const wall = (pos: "x" | "y", vel: "vx" | "vy", max: number) => {
-    const lo = -0.5 - RIM;
-    const hi = max - 0.5 + RIM;
-    if (b[pos] < lo || b[pos] > hi) {
-      b[pos] = Math.min(hi, Math.max(lo, b[pos]));
-      force = Math.max(force, Math.abs(b[vel]));
-      b[vel] *= Math.abs(b[vel]) > 0.8 ? -WALL_BOUNCE : 0;
+  for (const [pos, vel, max] of [["x", "vx", arena.cols], ["y", "vy", arena.rows]] as const) {
+    const held = Math.min(max - 1 + EDGE, Math.max(-EDGE, b[pos]));
+    if (held !== b[pos]) {
+      b[pos] = held;
+      b[vel] *= -0.25;
     }
-  };
-  wall("x", "vx", arena.cols);
-  wall("y", "vy", arena.rows);
-  return { force };
+  }
 }
 
-/**
- * Lets friends jostle. Each iPad moves only its own player, so both sides of a bump are worked out separately.
- * Friends are soft: you bounce when you first touch, but you can always squeeze in, so nobody can block a
- * tile by standing on it. `touching` says whether these two were already in contact.
- */
-export function bumpInto(b: Body, other: { x: number; y: number; vx: number; vy: number }, touching: boolean, dt: number): Bump & { touching: boolean } {
+function slow(b: Body, limit: number) {
+  const speed = Math.hypot(b.vx, b.vy);
+  if (speed <= limit || speed === 0) return;
+  b.vx *= limit / speed;
+  b.vy *= limit / speed;
+}
+
+/** Lenses at rest drift apart until they only just touch. Moving ones pass through each other. */
+export function drift(b: Body, other: Point, dt: number) {
   const dx = b.x - other.x;
   const dy = b.y - other.y;
   const d = Math.hypot(dx, dy);
-  const reach = BODY_RADIUS * 2;
-  if (d >= reach || d < 1e-4) return { force: 0, touching: false };
-  const nx = dx / d;
-  const ny = dy / d;
-  const push = (reach - d) * SQUEEZE * dt;
-  b.vx += nx * push;
-  b.vy += ny * push;
-  const closing = (b.vx - other.vx) * nx + (b.vy - other.vy) * ny;
-  if (touching || closing >= 0) return { force: 0, touching: true };
-  b.vx -= closing * nx * 0.7;
-  b.vy -= closing * ny * 0.7;
-  return { force: -closing, touching: true };
+  if (d >= 0.8 || d < 1e-4) return;
+  b.vx += (dx / d) * (0.8 - d) * 16 * dt;
+  b.vy += (dy / d) * (0.8 - d) * 16 * dt;
 }

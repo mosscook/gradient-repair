@@ -4,68 +4,46 @@
     <meta charset="utf-8" />
     <title>Gradient Repair</title>
     <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
-    <meta name="description" content="A puzzle for up to four players. Run around the board and carry the tiles back into order." />
+    <meta name="description" content="A calm puzzle for up to four players. Carry the tiles back until the gradient flows again." />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-title" content="Gradient Repair" />
-    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
-    <meta name="theme-color" content="#cfd0d4" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="color-scheme" content="dark" />
+    <meta name="theme-color" content="#1a1b1e" />
     <link rel="icon" href="/icon.svg" type="image/svg+xml" />
     <link rel="apple-touch-icon" href="/icon.png" />
     <link rel="stylesheet" href="/src/client/style.css" />
   </head>
   <body data-screen="home">
     <canvas id="view" aria-label="Game board"></canvas>
-    <div id="touch"></div>
-    <div id="stick" aria-hidden="true"><div id="knob"></div></div>
 
     <main id="home">
       <h1>Gradient Repair</h1>
       <div class="panel">
-        <button id="start" class="big">Start a game</button>
+        <button id="start" class="main">Start a game</button>
         <form id="join">
-          <label for="code">Or join with a code</label>
-          <div class="row">
-            <input id="code" maxlength="4" autocomplete="off" autocapitalize="characters" autocorrect="off" spellcheck="false" placeholder="4 letters" />
-            <button>Join</button>
-          </div>
+          <input id="code" maxlength="4" autocomplete="off" autocapitalize="characters" autocorrect="off" spellcheck="false" aria-label="Game code" placeholder="Game code" />
+          <button>Join</button>
         </form>
       </div>
     </main>
 
-    <section id="choose">
-      <header>
-        <h2 id="choose-title">Choose your crystal</h2>
-        <p>Game code <strong class="code"></strong></p>
-      </header>
-      <div id="crystals"></div>
-      <div class="switch" role="group" aria-label="Character style">
-        <button type="button" data-style="crystals" aria-pressed="true">Crystals</button>
-        <button type="button" data-style="droppers" aria-pressed="false">Droppers</button>
-      </div>
-    </section>
-
     <section id="play">
-      <div id="level" class="pill"></div>
-      <button id="menu-open" class="pill" aria-label="Game menu"><span class="code"></span><span aria-hidden="true" class="bars"></span></button>
-      <button id="action">Pick up</button>
-      <div id="banner" role="status"></div>
+      <div id="level"></div>
+      <button id="menu-open" aria-label="Game menu"><span class="code"></span></button>
+      <div id="stick" aria-hidden="true"><div id="knob"></div></div>
     </section>
 
     <dialog id="menu">
-      <h2>Join this game</h2>
       <div id="qr"></div>
-      <p>Point an iPad camera here, or enter the code</p>
       <p class="code huge"></p>
-      <div class="switch" role="group" aria-label="Character style">
-        <button type="button" data-style="crystals" aria-pressed="true">Crystals</button>
-        <button type="button" data-style="droppers" aria-pressed="false">Droppers</button>
-      </div>
+      <p>Scan with another iPad, or type the code</p>
       <div class="row">
         <button id="shuffle">Mix again</button>
         <button id="mute">Sound off</button>
         <button id="leave">Leave</button>
       </div>
-      <button id="menu-close" class="big">Back to the game</button>
+      <button id="menu-close" class="main">Keep playing</button>
     </dialog>
 
     <div id="toast" role="status"></div>

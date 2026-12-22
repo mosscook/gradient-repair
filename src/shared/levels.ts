@@ -19,67 +19,57 @@ export interface Level {
  */
 export const SAME_COLOR = 3;
 
-type AnchorStyle = "top" | "sides" | "frame" | "dashes" | "studs" | "corners";
+type AnchorStyle = "sides" | "dashes" | "studs" | "corners";
 
-/**
- * line: colors blend along one direction. The step is in whole cells, so [2, 1]
- *       runs at an angle and cells on the same diagonal share a color exactly.
- * mesh: a coarse grid of colors with a smooth surface through all of them.
- */
-type Gradient =
-  | { kind: "line"; step: [number, number]; stops: string[] }
-  | { kind: "mesh"; grid: string[][] };
+/** A coarse grid of colors. The board is a smooth surface through all of them. */
+type Mesh = string[][];
 
 interface LevelSpec {
   size: [cols: number, rows: number];
-  gradient: Gradient;
+  mesh: Mesh;
   anchors: AnchorStyle;
 }
 
-const line = (step: [number, number], ...stops: string[]): Gradient => ({ kind: "line", step, stops });
-const mesh = (...rows: string[]): Gradient => ({ kind: "mesh", grid: rows.map((r) => r.split(" ")) });
+const mesh = (...rows: string[]): Mesh => rows.map((r) => r.split(" "));
 
 /**
- * These colors were tuned so that every two cells of a 12 by 9 board can be told
- * apart by eye. Run the level tests after changing any of them.
+ * The colors were tuned together with the board sizes, for two things at once: the step from
+ * any tile to the next is gentle, and any two tiles can still be told apart by eye. Run the
+ * level tests after changing a color or a size.
  */
-const MESHES: Gradient[] = [
-  mesh("#e90606 #d0b912 #fffbe1", "#8e0642 #cc7cbb #9ad5e2", "#0b0621 #3945b8 #108ce8"),
-  mesh("#065b57 #58e9ff #ffffdc", "#0c2171 #745a6b #388a18", "#fd43e8 #d83c41 #ff8112"),
-  mesh("#dfa51d #e96939 #c41548", "#dafaa9 #d0b0bd #8c5d99", "#13c4bf #2395d8 #0d2976"),
-  mesh("#060657 #50a2e0 #56fff7", "#992889 #dd9faa #6c9a6c", "#e13343 #f39c0f #ffff2f"),
-  mesh("#ffa8b1 #ca6aff #1406e5", "#ff9f07 #ad4f49 #4ba2c6", "#f3fc1e #648439 #144347"),
+const BIG: Mesh[] = [
+  mesh("#fffaff #ef988e #e1005a", "#bae5dc #a99694 #6d4262", "#00b9dd #9179d3 #451878"),
+  mesh("#00011c #58448a #c79ee2", "#4b0044 #87767a #c2d0eb", "#9c34a1 #e2876d #ffebc6"),
+  mesh("#ffbcdb #a5adf0 #324499", "#f7d1b8 #8a7a78 #075d5f", "#f8f8dc #9c8c46 #333d22"),
+  mesh("#12484b #5aa4ab #c6e1b1", "#2d5188 #94a0c4 #f7fdff", "#770fb1 #c77497 #f9d5bd"),
 ];
 
 const SPECS: LevelSpec[] = [
-  { size: [4, 3], gradient: line([1, 0], "#ff6b6b", "#ffc857", "#5fcf94", "#3a8fe0"), anchors: "top" },
-  { size: [5, 4], gradient: mesh("#eae939 #fd9b54 #f05673", "#23b08f #469fee #5246c4"), anchors: "sides" },
-  { size: [5, 4], gradient: mesh("#ff5d73 #ffe066", "#4a3fc0 #2fd0b0"), anchors: "dashes" },
-  { size: [6, 4], gradient: MESHES[1]!, anchors: "dashes" },
-  { size: [6, 5], gradient: mesh("#0d6fec #57c5ce #ffffaf", "#b61072 #b75a30 #ffb3d2"), anchors: "sides" },
-  { size: [7, 5], gradient: MESHES[0]!, anchors: "dashes" },
-  { size: [7, 6], gradient: MESHES[2]!, anchors: "dashes" },
-  { size: [8, 6], gradient: MESHES[3]!, anchors: "studs" },
-  { size: [9, 6], gradient: MESHES[4]!, anchors: "studs" },
-  { size: [10, 7], gradient: MESHES[1]!, anchors: "studs" },
-  { size: [11, 8], gradient: MESHES[0]!, anchors: "studs" },
-  { size: [12, 9], gradient: MESHES[2]!, anchors: "corners" },
+  { size: [5, 4], mesh: mesh("#fffafb #eb8faa", "#99adbe #725e93"), anchors: "sides" },
+  { size: [6, 4], mesh: mesh("#f2ffed #00a29e", "#d8d1e2 #1c6d8e"), anchors: "dashes" },
+  { size: [6, 5], mesh: mesh("#ffc7c1 #d4487b", "#97a2e9 #2b234e"), anchors: "dashes" },
+  { size: [7, 5], mesh: mesh("#ffd2cd #babcd6 #498aa2", "#f097a4 #9e8fbf #386d94", "#f277be #9163af #044589"), anchors: "dashes" },
+  { size: [8, 5], mesh: mesh("#005374 #889998 #e0dcbe", "#384ea3 #8da0c5 #dbc9c3", "#7c32c6 #a082d2 #eadfed"), anchors: "dashes" },
+  { size: [8, 6], mesh: mesh("#fff6ef #e2a9ac #ea5e99", "#b3d8e7 #bba4c2 #8f5e97", "#12c5dd #869dd7 #5659a3"), anchors: "studs" },
+  { size: [9, 6], mesh: mesh("#50285e #4d628c #7591f7", "#934169 #8b888d #b6d1fe", "#ed3373 #c9a0a5 #fffafe"), anchors: "studs" },
+  { size: [10, 7], mesh: mesh("#f1cef3 #cae6e3 #4fa690", "#e8b6a4 #8ca09e #00738a", "#dd716a #8e889e #4358a8"), anchors: "studs" },
+  { size: [11, 8], mesh: mesh("#14454a #2d91b5 #57ccb6", "#2f3f79 #8484a9 #c4cebe", "#9446c2 #d597a2 #c6c57f"), anchors: "studs" },
+  { size: [12, 9], mesh: BIG[0]!, anchors: "studs" },
+  { size: [12, 9], mesh: BIG[1]!, anchors: "corners" },
+  { size: [12, 9], mesh: BIG[2]!, anchors: "corners" },
 ];
 
 export const AUTHORED_LEVELS = SPECS.length;
 
-/** After the authored levels the largest board repeats with the mesh gradients turned and flipped. */
+/** After the authored levels the largest board repeats, with its gradients flipped so they look new. */
 function specFor(index: number): LevelSpec {
   const spec = SPECS[index];
   if (spec) return spec;
   const n = index - SPECS.length;
-  const base = MESHES[(n + 3) % MESHES.length]!;
-  if (base.kind !== "mesh") throw new Error("expected a mesh gradient");
-  let grid = base.grid;
-  if (n % 2 === 0) grid = grid.map((r) => [...r].reverse());
-  if (n % 4 < 2) grid = [...grid].reverse();
-  if (n % 8 < 4) grid = grid[0]!.map((_, c) => grid.map((r) => r[c]!));
-  return { size: [12, 9], gradient: { kind: "mesh", grid }, anchors: "corners" };
+  let grid = BIG[(n + 3) % BIG.length]!;
+  if (n % 2 === 1) grid = grid.map((r) => [...r].reverse());
+  if (n % 8 < 4) grid = [...grid].reverse();
+  return { size: [12, 9], mesh: grid, anchors: "corners" };
 }
 
 /** Lagrange weights: the curve passes through every control color. */
@@ -98,22 +88,9 @@ function blend(parts: Array<[Lab, number]>): Lab {
   return out;
 }
 
-function paint(gradient: Gradient, cols: number, rows: number): Lab[] {
+function paint(colors: Mesh, cols: number, rows: number): Lab[] {
+  const grid = colors.map((r) => r.map(hexToLab));
   const cells: Lab[] = [];
-  if (gradient.kind === "line") {
-    const stops = gradient.stops.map(hexToLab);
-    const [dx, dy] = gradient.step;
-    const total = dx * (cols - 1) + dy * (rows - 1);
-    for (let r = 0; r < rows; r++) {
-      for (let c = 0; c < cols; c++) {
-        const t = ((c * dx + r * dy) / total) * (stops.length - 1);
-        const i = Math.min(stops.length - 2, Math.floor(t));
-        cells.push(fitGamut(blend([[stops[i]!, 1 - (t - i)], [stops[i + 1]!, t - i]])));
-      }
-    }
-    return cells;
-  }
-  const grid = gradient.grid.map((r) => r.map(hexToLab));
   for (let r = 0; r < rows; r++) {
     const wy = weights(grid.length, r / (rows - 1));
     for (let c = 0; c < cols; c++) {
@@ -136,9 +113,7 @@ function anchorCells(style: AnchorStyle, cols: number, rows: number): Set<number
       const corner = side && (top || r === rows - 1);
       const nearMid = (v: number, m: number) => v === Math.floor(m);
       const keep =
-        style === "top" ? top
-        : style === "sides" ? side
-        : style === "frame" ? edge
+        style === "sides" ? side
         : style === "dashes" ? corner || (edge && (c + r) % 2 === 0)
         : style === "studs" ? corner || (edge && (nearMid(c, midC) || nearMid(r, midR))) || (nearMid(c, midC) && nearMid(r, midR))
         : corner;
@@ -153,8 +128,8 @@ const cache = new Map<number, Level>();
 export function getLevel(index: number): Level {
   let level = cache.get(index);
   if (!level) {
-    const { size: [cols, rows], gradient, anchors } = specFor(index);
-    const colors = paint(gradient, cols, rows);
+    const { size: [cols, rows], mesh: colorGrid, anchors } = specFor(index);
+    const colors = paint(colorGrid, cols, rows);
     level = { index, cols, rows, colors, seen: colors.map(toSeen), anchors: anchorCells(anchors, cols, rows) };
     cache.set(index, level);
   }

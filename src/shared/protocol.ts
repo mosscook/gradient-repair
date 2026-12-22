@@ -5,15 +5,7 @@ export const MAX_PLAYERS = 4;
  * from before an update then reloads itself instead of showing different colors than
  * the server is checking.
  */
-export const VERSION = 2;
-
-/** Crystals from simplest to most complex. The client owns their shapes and looks. */
-export const CRYSTALS = ["tetrahedron", "cube", "octahedron", "dodecahedron", "icosahedron", "triacontahedron"] as const;
-export type Crystal = (typeof CRYSTALS)[number];
-
-/** How the players are drawn. It is one setting for the whole game, so everyone sees the same thing. */
-export const STYLES = ["crystals", "droppers"] as const;
-export type Style = (typeof STYLES)[number];
+export const VERSION = 3;
 
 /** Room codes leave out vowels, so they never spell a word, and letters that look alike. */
 export const CODE_LETTERS = "BCDFGHJKLMNPQRSTVWXZ";
@@ -37,7 +29,6 @@ export interface Held {
 
 export interface PlayerView {
   slot: number;
-  crystal: Crystal;
   held: Held | null;
   motion: Motion;
 }
@@ -47,25 +38,22 @@ export interface GameView {
   /** Tile in each cell, or -1 where a tile has been lifted out. */
   cells: number[];
   won: boolean;
-  style: Style;
   players: PlayerView[];
 }
 
 export type ClientMessage =
-  | { t: "join"; token: string; crystal: Crystal }
+  | { t: "join"; token: string }
   | ({ t: "move" } & Motion)
   | { t: "pick"; cell: number }
   | { t: "drop"; cell: number }
-  | { t: "shuffle" }
-  /** Allowed before joining too, from the screen where crystals are chosen. */
-  | { t: "style"; style: Style };
+  | { t: "shuffle" };
 
 export type Refusal = "anchor" | "reserved" | "empty" | "busy";
 
 export type ServerMessage =
-  /** Sent before joining, so the picker can show which crystals are taken. */
-  | { t: "lobby"; version: number; taken: Crystal[]; style: Style }
-  | { t: "refused"; why: "taken" | "full" }
+  /** The first message on every connection. The page answers with "join". */
+  | { t: "lobby"; version: number }
+  | { t: "full" }
   | { t: "welcome"; slot: number; game: GameView }
   | { t: "game"; game: GameView }
   | { t: "joined"; player: PlayerView }
@@ -75,5 +63,4 @@ export type ServerMessage =
   /** `cell` got the carried tile. `sent` is the tile that flew to `home`, or null when the tile was put back. */
   | { t: "dropped"; slot: number; cell: number; tile: number; home: number; sent: number | null }
   | { t: "nope"; why: Refusal }
-  | { t: "style"; style: Style }
   | { t: "won" };

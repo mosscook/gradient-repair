@@ -1,4 +1,5 @@
-// Four pretend iPads join one game and finish levels together, using the real page and the real server.
+// Four pretend iPads join one game, try every gesture with real touches, and finish levels together,
+// using the real page and the real server.
 // Start "npm run dev" first, then run: node scripts/playtest.mjs [levels]
 import { mkdirSync } from "node:fs";
 import { chromium } from "playwright";
@@ -18,24 +19,27 @@ async function openPad(path) {
   page.on("pageerror", (e) => problems.push(`page error: ${e.message}`));
   page.on("console", (m) => m.type() === "error" && problems.push(`console: ${m.text()}`));
   await page.goto(url + path);
-  await page.waitForFunction(() => window.playtest);
-  // Step the game on a timer and draw only the frames that get looked at.
-  await page.evaluate(() => {
-    const { stage, advance } = window.playtest;
-    stage.renderer.setAnimationLoop(null);
-    let last = performance.now();
-    setInterval(() => {
-      const now = performance.now();
-      advance(Math.min(0.05, (now - last) / 1000));
-      last = now;
-    }, 12);
-  });
+  await step(page);
   pads.push(page);
   return page;
 }
 
+/** Steps the game on a timer and draws only the frames that get looked at. */
+async function step(page) {
+  await page.waitForFunction(() => window.playtest);
+  await page.evaluate(() => {
+    window.playtest.stop();
+    let last = performance.now();
+    setInterval(() => {
+      const now = performance.now();
+      window.playtest.advance(Math.min(0.05, (now - last) / 1000));
+      last = now;
+    }, 12);
+  });
+}
+
 async function shoot(page, name) {
-  await page.evaluate(() => window.playtest.stage.render());
+  await page.evaluate(() => window.playtest.draw());
   await page.screenshot({ path: `${shots}/${name}.png` });
 }
 
@@ -45,141 +49,191 @@ const check = (ok, what) => {
 };
 const state = (page) =>
   page.evaluate(() => {
-    const m = window.playtest.match();
-    return { level: m.level.index, won: m.won, cells: [...m.board.tileOf], players: [...m.players].map(([slot, p]) => ({ slot, held: p.held, x: p.now.x, y: p.now.y })), style: m.style };
+    const { view, match } = window.playtest;
+    const m = match();
+    return {
+      level: m.level.index,
+      won: m.won,
+      cells: [...m.cells],
+      zoom: view.zoom,
+      me: m.slot,
+      players: [...m.players].map(([slot, p]) => ({ slot, held: p.held, x: p.now.x, y: p.now.y })),
+    };
   });
+const player = async (page, slot) => (await state(page)).players.find((p) => p.slot === slot);
+const far = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
 
 // Joining
 const first = await openPad("/");
-await first.waitForTimeout(400);
+await first.waitForTimeout(900);
 await shoot(first, "1-home");
 await first.tap("#start");
-await first.waitForSelector('[data-screen="choose"]');
-await first.waitForTimeout(300);
-await shoot(first, "2-choose");
-const code = await first.locator("#choose .code").textContent();
-await first.tap('[data-crystal="tetrahedron"]');
 await first.waitForSelector('[data-screen="play"]');
-for (const crystal of ["dodecahedron", "octahedron", "triacontahedron"]) {
-  const page = await openPad(`/${code}`);
-  await page.waitForSelector('[data-screen="choose"]');
-  if (crystal === "octahedron") {
-    check(await page.locator('[data-crystal="tetrahedron"]').isDisabled(), "a taken crystal can't be chosen");
-    await page.waitForTimeout(200);
-    await shoot(page, "3-choose-taken");
-  }
-  await page.tap(`[data-crystal="${crystal}"]`);
-  await page.waitForSelector('[data-screen="play"]');
-}
-check((await state(first)).players.length === 4, "four iPads are in the game");
-await first.waitForTimeout(700);
-await shoot(first, "4-level-1");
+const code = await first.locator("#menu-open .code").textContent();
+for (let i = 0; i < 3; i++) await (await openPad(`/${code}`)).waitForSelector('[data-screen="play"]');
+await first.waitForFunction(() => window.playtest.match().players.size === 4);
+check(true, "one tap starts a game, and three links join it");
+const fifth = await openPad(`/${code}`);
+await fifth.waitForFunction(() => document.getElementById("toast").textContent.includes("already playing"));
+check((await fifth.getAttribute("body", "data-screen")) === "home", "a fifth iPad is told that the game is full");
+await pads.pop().context().close();
+await first.waitForTimeout(1800);
+await shoot(first, "2-level-1");
 
-// Joystick, with a real touch
+// Real touches
 const cdp = await first.context().newCDPSession(first);
-const touch = (type, x, y) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints: type === "touchEnd" ? [] : [{ x, y }] });
-const before = (await state(first)).players.find((p) => p.slot === 0);
-await touch("touchStart", 220, 600);
-await touch("touchMove", 280, 560);
-await first.waitForTimeout(420);
-await shoot(first, "5-running");
-await touch("touchEnd");
-const letGo = (await state(first)).players.find((p) => p.slot === 0);
-await first.waitForTimeout(700);
-const after = (await state(first)).players.find((p) => p.slot === 0);
-check(letGo.x - before.x > 0.5 && letGo.y < before.y, "the joystick moves the crystal the right way");
-check(Math.hypot(after.x - letGo.x, after.y - letGo.y) > 0.25, "the crystal keeps sliding after letting go");
-const seen = (await state(pads[1])).players.find((p) => p.slot === 0);
-check(Math.hypot(after.x - seen.x, after.y - seen.y) < 0.05, "the other iPads see it stop in the same place");
-
-// The pick up button, with a real touch
-await first.evaluate(() => {
+const touch = (type, ...points) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints: points.map(([x, y], id) => ({ x, y, id })) });
+const screen = async (cell) => {
+  const p = await first.evaluate((c) => {
+    const { view, match } = window.playtest;
+    const { cols } = match().level;
+    return view.toScreen(c % cols, Math.floor(c / cols));
+  }, cell);
+  return [p.x, p.y];
+};
+const tap = async (...at) => {
+  await touch("touchStart", at);
+  await first.waitForTimeout(40);
+  await touch("touchEnd");
+};
+const slide = async (from, to, steps = 10) => {
+  for (let i = 1; i <= steps; i++) {
+    await touch("touchMove", ...from.map(([x, y], k) => [x + ((to[k][0] - x) * i) / steps, y + ((to[k][1] - y) * i) / steps]));
+    await first.waitForTimeout(16);
+  }
+};
+const loose = await first.evaluate(() => {
   const m = window.playtest.match();
-  const cell = m.board.tileOf.findIndex((_, c) => !m.level.anchors.has(c));
-  Object.assign(m.me.source.body, { x: cell % m.level.cols, y: Math.floor(cell / m.level.cols), vx: 0, vy: 0 });
+  return m.cells.map((_, c) => c).filter((c) => !m.level.anchors.has(c));
 });
-await first.waitForTimeout(100);
-await first.tap("#action");
+const [a, b, c] = [loose[0], loose[5], loose[7]];
+const start = (await state(first)).cells;
+
+await tap(...(await screen(a)));
+await first.waitForTimeout(260);
+await shoot(first, "3-absorbing");
+await first.waitForTimeout(500);
+check((await player(pads[2], 0)).held?.tile === start[a], "tapping a tile picks it up, and friends see it");
+await shoot(first, "4-holding");
+await tap(...(await screen(b)));
+await first.waitForTimeout(380);
+await shoot(first, "5-swapping");
+await first.waitForTimeout(900);
+let now = await state(pads[1]);
+check(now.cells[b] === start[a] && now.cells[a] === start[b] && !now.players.some((p) => p.held), "tapping another tile swaps the two");
+await tap(...(await screen(b)));
+await tap(...(await screen(b)));
+await first.waitForTimeout(500);
+now = await state(first);
+check(now.cells[b] === start[a] && !now.players.some((p) => p.held), "two quick taps on one tile pick it up and put it back");
+
+const swiped = await player(first, 0);
+await touch("touchStart", [500, 600]);
+await slide([[500, 600]], [[650, 500]]);
+await touch("touchEnd");
 await first.waitForTimeout(700);
-const holding = (await state(pads[2])).players.find((p) => p.slot === 0);
-check(holding.held !== null, "tapping the button picks up a tile, and friends see it");
-check((await first.textContent("#action")) === "Put back", "the button offers to put it back");
-await shoot(first, "6-carrying");
+const landed = await player(first, 0);
+check(landed.x - swiped.x > 0.6 && landed.y < swiped.y - 0.3 && landed.held === null, "dragging anywhere on the board moves the lens and picks up nothing");
 
-// Switching everyone to droppers from the menu, in the middle of a carry
-await first.tap("#menu-open");
-await first.tap('#menu [data-style="droppers"]');
-await first.tap("#menu-close");
+const spot = await screen(c);
+const beforeHold = (await state(first)).cells;
+await touch("touchStart", spot);
+await first.waitForTimeout(900);
+await slide([spot], [[spot[0] - 170, spot[1] - 60]], 16);
 await first.waitForTimeout(300);
-const switched = await Promise.all(pads.map(state));
-check(switched.every((s) => s.style === "droppers"), "switching to droppers changes all four iPads");
-check(switched.every((s) => s.players.find((p) => p.slot === 0).held?.tile === holding.held.tile), "the carried tile survives the switch");
-await shoot(first, "6-carrying-dropper");
-await first.tap("#action");
+await shoot(first, "6-comparing");
+const comparing = await player(first, 0);
+const finger = await first.evaluate(([x, y]) => window.playtest.view.toBoard(x, y), [spot[0] - 170, spot[1] - 60]);
+check(comparing.held?.tile === beforeHold[c], "resting a finger on a tile picks it up");
+check(Math.abs(comparing.x - finger.x) < 0.1 && finger.y - comparing.y > 0.2, "the tile then floats just above the finger");
+await touch("touchEnd");
 await first.waitForTimeout(400);
-check((await state(pads[2])).players.every((p) => p.held === null), "tapping again puts it back");
+check((await player(first, 0)).held !== null, "letting go keeps the tile in the gel");
 
-// Everyone plays. Each robot finds a tile that is out of place, runs to it and carries it home.
+await touch("touchStart", [500, 400], [700, 400]);
+await slide([[500, 400], [700, 400]], [[380, 400], [820, 400]]);
+await touch("touchEnd");
+await first.waitForTimeout(200);
+now = await state(first);
+check(now.zoom > 1.6 && now.players.find((p) => p.slot === 0).held !== null, "pinching zooms in and doesn't drop the tile");
+await shoot(first, "7-zoomed");
+await first.waitForTimeout(700);
+await tap(...(await screen(c)));
+await first.waitForTimeout(900);
+check((await player(first, 0)).held === null, "while zoomed in, tapping the empty spot puts the tile back");
+await touch("touchStart", [300, 400], [900, 400]);
+await slide([[300, 400], [900, 400]], [[540, 400], [660, 400]]);
+await touch("touchEnd");
+await first.waitForTimeout(200);
+check((await state(first)).zoom === 1, "pinching in shows the whole board again");
+
+const box = await first.locator("#stick").boundingBox();
+const middle = [box.x + box.width / 2, box.y + box.height / 2];
+const before = await player(first, 0);
+await touch("touchStart", middle);
+await touch("touchMove", [middle[0] - 50, middle[1] - 20]);
+await first.waitForTimeout(350);
+const pushed = await player(first, 0);
+check(pushed.x < before.x - 0.3, "the joystick moves the lens");
+await touch("touchStart", [middle[0] - 50, middle[1] - 20], await screen(a));
+await first.waitForTimeout(40);
+await touch("touchEnd");
+await first.waitForTimeout(900);
+check((await player(first, 0)).held?.home === a && (await state(first)).zoom === 1, "a tap works while the other thumb is on the joystick");
+const [mine, theirs] = [await player(first, 0), await player(pads[1], 0)];
+check(far(mine, theirs) < 0.05, "the other iPads see the lens in the same place");
+await tap(...(await screen(a)));
+await first.waitForTimeout(500);
+
+// Everyone plays. Each robot finds a tile that is out of place and takes it home by tapping.
 for (const page of pads) {
   await page.evaluate(() => {
-    const sameColor = (l, a, b) => l.colors[a].every((v, k) => Math.abs(v - l.colors[b][k]) < 1e-6);
-    let goal = null;
-    let next = 0;
-    let stuck = 0;
+    const { view, match } = window.playtest;
     let restUntil = 0;
-    const m0 = window.playtest.match();
-    m0.controls.read = () => {
-      const m = window.playtest.match();
-      const me = m.me;
-      if (!me || m.won) return { x: 0, y: 0 };
-      const cells = m.board.tileOf;
-      const { cols, anchors } = m.level;
-      const right = (t, c) => t >= 0 && (t === c || sameColor(m.level, t, c));
-      // Two robots can each hold the tile the other one needs. Whoever gives up steps aside for a moment.
-      if (performance.now() < restUntil) return me.now.y < m.level.rows - 0.7 ? { x: 0, y: 0.6 } : { x: 0, y: 0 };
-      if (goal !== null && ((me.held && (cells[goal] < 0 || right(cells[goal], goal))) || (!me.held && (cells[goal] < 0 || right(cells[goal], goal))) || stuck > 500)) goal = null;
-      if (goal === null) {
-        stuck = 0;
-        const all = cells.map((_, c) => c).filter((c) => !anchors.has(c) && cells[c] >= 0 && !right(cells[c], c));
-        const fits = me.held ? all.filter((c) => right(me.held.tile, c)) : all.filter((from) => all.some((to) => to !== from && right(cells[from], to)));
-        goal = fits.length ? fits[Math.floor(Math.random() * fits.length)] : me.held ? me.held.home : null;
-        if (goal === null) return { x: 0, y: 0 };
-      }
-      stuck++;
-      const dx = (goal % cols) - me.now.x;
-      const dy = Math.floor(goal / cols) - me.now.y;
-      const d = Math.hypot(dx, dy);
-      if (d < 0.35 && performance.now() > next) {
-        next = performance.now() + 250;
-        if (me.held?.home === goal) restUntil = performance.now() + 300 + Math.random() * 1800;
-        m.act();
-        goal = null;
-      }
-      const speed = Math.hypot(me.now.vx, me.now.vy);
-      const want = Math.min(1, d * 0.75);
-      return d < 0.2 || speed > 2 + d * 3 ? { x: 0, y: 0 } : { x: (dx / d) * want, y: (dy / d) * want };
+    let carriedSince = 0;
+    const tapCell = (m, c) => {
+      const p = view.toScreen(c % m.level.cols, Math.floor(c / m.level.cols));
+      m.tap(p.x, p.y);
     };
+    window.robot = setInterval(() => {
+      const m = match();
+      const now = performance.now();
+      if (!m?.me || m.won || m.unanswered || now < restUntil) return;
+      const { anchors } = m.level;
+      const { held } = m.me;
+      const wrong = m.cells.map((_, c) => c).filter((c) => !anchors.has(c) && m.cells[c] >= 0 && m.cells[c] !== c);
+      restUntil = now + 260 + Math.random() * 200;
+      if (!held) {
+        const from = wrong[Math.floor(Math.random() * wrong.length)];
+        if (from !== undefined) tapCell(m, from);
+        carriedSince = now;
+      } else if (held.tile === held.home || wrong.includes(held.tile)) tapCell(m, held.tile);
+      else if (now - carriedSince > 1500) {
+        // Two robots can each hold the tile the other one needs. Whoever gives up waits for a moment.
+        tapCell(m, held.home);
+        restUntil = now + 300 + Math.random() * 1800;
+      }
+    }, 40);
   });
 }
-await first.waitForTimeout(1500);
-await shoot(pads[1], "7-everyone");
+await first.waitForTimeout(1300);
+await shoot(pads[1], "8-everyone");
 for (let n = 0; n < levels; n++) {
-  const start = Date.now();
+  const began = Date.now();
   const done = await first
-    .waitForFunction((n) => window.playtest.match().level.index === n && window.playtest.match().won, n, { timeout: 25000 + n * 8000 })
+    .waitForFunction((n) => window.playtest.match().level.index === n && window.playtest.match().won, n, { timeout: 25000 + n * 5000 })
     .catch(() => null);
   if (!done) {
     await shoot(first, "stuck");
     console.log(JSON.stringify(await Promise.all(pads.map(state))));
     throw new Error(`Level ${n + 1} was not finished in time`);
   }
-  check(true, `level ${n + 1} finished in ${((Date.now() - start) / 1000).toFixed(1)}s`);
-  await first.waitForTimeout(900);
-  await shoot(first, `8-win-${n + 1}`);
+  check(true, `level ${n + 1} finished in ${((Date.now() - began) / 1000).toFixed(1)}s`);
+  await first.waitForTimeout(2600);
+  await shoot(first, `9-win-${n + 1}`);
   await Promise.all(pads.map((p) => p.waitForFunction((n) => window.playtest.match().level.index === n + 1, n, { timeout: 9000 })));
-  const boards = await Promise.all(pads.map(state));
-  check(boards.every((b) => b.level === n + 1), `level ${n + 2} starts on all four iPads`);
-  await first.waitForTimeout(1800);
+  check(true, `level ${n + 2} starts on all four iPads`);
+  await first.waitForTimeout(500);
   await shoot(first, `9-level-${n + 2}`);
 }
 
@@ -187,19 +241,23 @@ for (let n = 0; n < levels; n++) {
 const gone = pads[3];
 await gone.waitForFunction(() => window.playtest.match().me?.held, null, { timeout: 15000 });
 await gone.context().close();
-await first.waitForTimeout(800);
-check((await state(first)).players.length === 3, "a closed iPad leaves the game");
-await Promise.all(pads.slice(0, 3).map((p) => p.evaluate(() => (window.playtest.match().controls.read = () => ({ x: 0, y: 0 })))));
-await first.waitForTimeout(900);
+await Promise.all(pads.slice(0, 3).map((p) => p.evaluate(() => clearInterval(window.robot))));
+await first.waitForTimeout(1200);
 const boards = await Promise.all(pads.slice(0, 3).map(state));
-check(new Set(boards.map((b) => b.cells.join())).size === 1, "the remaining iPads agree on every tile");
-const out = boards[0].cells.filter((t) => t < 0).length;
-check(out === boards[0].players.filter((p) => p.held).length, "the lost iPad's tile went home");
+check(boards[0].players.length === 3, "a closed iPad leaves the game");
+check(new Set(boards.map((s) => s.cells.join())).size === 1, "the remaining iPads agree on every tile");
+check(boards[0].cells.filter((t) => t < 0).length === boards[0].players.filter((p) => p.held).length, "the lost iPad's tile went home");
 
-// Reload keeps the seat
+// Reloading keeps the seat
 await first.reload();
-await first.waitForSelector('[data-screen="choose"]');
-check(true, "a reloaded iPad comes back to the crystal picker");
+await first.waitForSelector('[data-screen="play"]');
+await step(first);
+await first.waitForTimeout(300);
+const back = await state(first);
+check(back.players.length === 3 && back.cells.filter((t) => t >= 0).length >= back.cells.length - 3, "a reloaded iPad goes straight back into its game");
+await first.tap("#menu-open");
+await first.waitForTimeout(450);
+await shoot(first, "10-menu");
 
 await browser.close();
 if (problems.length) {

@@ -1,6 +1,5 @@
 import { type Level, fits, getLevel } from "./levels";
-import type { Crystal, GameView, Held, Motion, PlayerView, Refusal, Style } from "./protocol";
-import { MAX_PLAYERS } from "./protocol";
+import { type GameView, type Held, MAX_PLAYERS, type Motion, type PlayerView, type Refusal, VERSION } from "./protocol";
 
 export interface Player extends PlayerView {
   /** Private to the player's own iPad, so it can take its place back after a dropped connection. */
@@ -11,8 +10,8 @@ export interface GameSnapshot {
   level: number;
   cells: number[];
   won: boolean;
-  /** Missing in games saved before there was a choice. */
-  style?: Style;
+  /** The version of the levels this board was made for. */
+  version: number;
   players: Player[];
 }
 
@@ -50,7 +49,6 @@ export class Game {
   level: Level;
   cells: number[];
   won = false;
-  style: Style = "crystals";
   players = new Map<number, Player>();
 
   constructor(from: GameSnapshot | number = 0, private random: () => number = Math.random) {
@@ -59,34 +57,34 @@ export class Game {
       this.cells = shuffled(this.level, random);
     } else {
       this.level = getLevel(from.level);
-      this.cells = [...from.cells];
-      this.won = from.won;
-      this.style = from.style ?? "crystals";
-      for (const p of from.players) this.players.set(p.slot, structuredClone(p));
+      for (const { slot, token, held, motion } of from.players) this.players.set(slot, structuredClone({ slot, token, held, motion }));
+      if (from.version === VERSION) {
+        this.cells = [...from.cells];
+        this.won = from.won;
+      } else {
+        // The levels have changed since this game was saved, so its board no longer makes sense. Mix the same level again.
+        this.cells = [];
+        this.start(from.level);
+      }
     }
   }
 
   snapshot(): GameSnapshot {
-    return { level: this.level.index, cells: [...this.cells], won: this.won, style: this.style, players: [...this.players.values()] };
+    return { level: this.level.index, cells: [...this.cells], won: this.won, version: VERSION, players: [...this.players.values()] };
   }
 
   view(): GameView {
-    return { level: this.level.index, cells: this.cells, won: this.won, style: this.style, players: [...this.players.values()].map(viewPlayer) };
+    return { level: this.level.index, cells: this.cells, won: this.won, players: [...this.players.values()].map(viewPlayer) };
   }
 
   playerByToken(token: string): Player | undefined {
     return [...this.players.values()].find((p) => p.token === token);
   }
 
-  takenCrystals(): Crystal[] {
-    return [...this.players.values()].map((p) => p.crystal);
-  }
-
-  join(token: string, crystal: Crystal): Player | "full" | "taken" {
-    if (this.takenCrystals().includes(crystal)) return "taken";
+  join(token: string): Player | null {
     const slot = Array.from({ length: MAX_PLAYERS }, (_, i) => i).find((i) => !this.players.has(i));
-    if (slot === undefined) return "full";
-    const player: Player = { slot, token, crystal, held: null, motion: this.startingSpot(slot) };
+    if (slot === undefined) return null;
+    const player: Player = { slot, token, held: null, motion: this.startingSpot(slot) };
     this.players.set(slot, player);
     return player;
   }
@@ -175,6 +173,6 @@ export class Game {
   }
 }
 
-export function viewPlayer({ slot, crystal, held, motion }: Player): PlayerView {
-  return { slot, crystal, held, motion };
+export function viewPlayer({ slot, held, motion }: Player): PlayerView {
+  return { slot, held, motion };
 }

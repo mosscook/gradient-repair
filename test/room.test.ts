@@ -1,9 +1,9 @@
 import { env } from "cloudflare:workers";
 import { evictDurableObject, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
-import worker from "../src/worker/index";
+import worker, { type Room } from "../src/worker/index";
 import { fits, getLevel } from "../src/shared/levels";
-import type { ClientMessage, Crystal, GameView, ServerMessage } from "../src/shared/protocol";
+import { type ClientMessage, type GameView, type ServerMessage, VERSION } from "../src/shared/protocol";
 
 type Of<T extends ServerMessage["t"]> = Extract<ServerMessage, { t: T }>;
 
@@ -51,7 +51,7 @@ const call = (path: string, init?: RequestInit) =>
 
 async function newRoom() {
   const { code } = (await (await call("/api/rooms", { method: "POST" })).json()) as { code: string };
-  return { code, stub: env.ROOM.getByName(code) };
+  return { code, stub: (env.ROOM as DurableObjectNamespace<Room>).getByName(code) };
 }
 
 async function connect(code: string) {
@@ -60,9 +60,9 @@ async function connect(code: string) {
   return new Pad(res.webSocket!);
 }
 
-async function join(code: string, crystal: Crystal, token = `token-${crystal}`) {
+async function join(code: string, token: string) {
   const pad = await connect(code);
-  pad.send({ t: "join", token, crystal });
+  pad.send({ t: "join", token });
   return { pad, ...(await pad.next("welcome")) };
 }
 
@@ -80,26 +80,22 @@ describe("rooms", () => {
   it("seats four iPads and turns the fifth away", async () => {
     const { code } = await newRoom();
     const slots: number[] = [];
-    for (const c of ["tetrahedron", "cube", "octahedron", "dodecahedron"] as const) slots.push((await join(code, c)).slot);
+    for (const n of [1, 2, 3, 4]) slots.push((await join(code, `token-pad-${n}`)).slot);
     expect(slots).toEqual([0, 1, 2, 3]);
     const fifth = await connect(code);
-    expect((await fifth.next("lobby")).taken).toHaveLength(4);
-    fifth.send({ t: "join", token: "token-fifth", crystal: "icosahedron" });
-    expect(await fifth.next("refused")).toEqual({ t: "refused", why: "full" });
+    fifth.send({ t: "join", token: "token-fifth" });
+    expect(await fifth.next("full")).toEqual({ t: "full" });
   });
 
-  it("refuses a crystal someone already has", async () => {
+  it("says which version it runs before anything else, so old pages can reload", async () => {
     const { code } = await newRoom();
-    await join(code, "cube");
-    const b = await connect(code);
-    b.send({ t: "join", token: "token-other", crystal: "cube" });
-    expect(await b.next("refused")).toEqual({ t: "refused", why: "taken" });
+    expect(await (await connect(code)).next("lobby")).toEqual({ t: "lobby", version: VERSION });
   });
 
   it("shows everyone the same swap, and lets only the first of two rivals have a tile", async () => {
     const { code } = await newRoom();
-    const a = await join(code, "cube");
-    const b = await join(code, "octahedron");
+    const a = await join(code, "token-first");
+    const b = await join(code, "token-second");
     const [x, y] = looseCells(a.game) as [number, number];
     a.pad.send({ t: "pick", cell: x });
     await b.pad.next("picked");
@@ -118,8 +114,8 @@ describe("rooms", () => {
 
   it("passes movement on to the others but not back to the sender", async () => {
     const { code } = await newRoom();
-    const a = await join(code, "cube");
-    const b = await join(code, "octahedron");
+    const a = await join(code, "token-first");
+    const b = await join(code, "token-second");
     a.pad.send({ t: "move", x: 1, y: 2, vx: 3, vy: 0 });
     expect(await b.pad.next("move")).toMatchObject({ slot: a.slot, x: 1, y: 2, vx: 3 });
     a.pad.send({ t: "pick", cell: looseCells(a.game)[0]! });
@@ -129,8 +125,8 @@ describe("rooms", () => {
 
   it("sends a carried tile home when its iPad disconnects", async () => {
     const { code } = await newRoom();
-    const a = await join(code, "cube");
-    const b = await join(code, "octahedron");
+    const a = await join(code, "token-first");
+    const b = await join(code, "token-second");
     const [x] = looseCells(a.game) as [number];
     a.pad.send({ t: "pick", cell: x });
     await b.pad.next("picked");
@@ -141,11 +137,11 @@ describe("rooms", () => {
 
   it("gives an iPad its place and tile back when it reconnects before the old socket dies", async () => {
     const { code } = await newRoom();
-    const a = await join(code, "cube", "token-same-pad");
+    const a = await join(code, "token-same-pad");
     const [x] = looseCells(a.game) as [number];
     a.pad.send({ t: "pick", cell: x });
     await a.pad.next("picked");
-    const again = await join(code, "cube", "token-same-pad");
+    const again = await join(code, "token-same-pad");
     expect(again.slot).toBe(a.slot);
     expect(again.game.players).toHaveLength(1);
     expect(again.game.players[0]!.held).toMatchObject({ home: x });
@@ -153,7 +149,7 @@ describe("rooms", () => {
 
   it("survives being put to sleep in the middle of a carry", async () => {
     const { code, stub } = await newRoom();
-    const a = await join(code, "cube");
+    const a = await join(code, "token-first");
     const [x, y] = looseCells(a.game) as [number, number];
     a.pad.send({ t: "pick", cell: x });
     await a.pad.next("picked");
@@ -162,21 +158,10 @@ describe("rooms", () => {
     expect(await a.pad.next("dropped")).toMatchObject({ cell: y, home: x, tile: a.game.cells[x], sent: a.game.cells[y] });
   });
 
-  it("switches the character style for everyone, even from the choosing screen", async () => {
-    const { code } = await newRoom();
-    const a = await join(code, "cube");
-    const b = await connect(code);
-    expect((await b.next("lobby")).style).toBe("crystals");
-    b.send({ t: "style", style: "droppers" });
-    expect(await a.pad.next("style")).toEqual({ t: "style", style: "droppers" });
-    expect((await b.next("lobby")).style).toBe("droppers");
-    expect((await join(code, "octahedron")).game.style).toBe("droppers");
-  });
-
   it("ignores nonsense", async () => {
     const { code } = await newRoom();
-    const a = await join(code, "cube");
-    for (const m of ["", "{", "null", "[]", '{"t":"pick"}', '{"t":"pick","cell":1.5}', '{"t":"move","x":"a"}', '{"t":"style","style":"cats"}', "x".repeat(5000)]) {
+    const a = await join(code, "token-first");
+    for (const m of ["", "{", "null", "[]", '{"t":"pick"}', '{"t":"pick","cell":1.5}', '{"t":"move","x":"a"}', '{"t":"dance"}', "x".repeat(5000)]) {
       a.pad.send(m as unknown as ClientMessage);
       a.pad["ws"].send(m);
     }
@@ -186,8 +171,8 @@ describe("rooms", () => {
 
   it("wins, then brings in the next level for everyone", async () => {
     const { code, stub } = await newRoom();
-    const a = await join(code, "cube");
-    const b = await join(code, "octahedron");
+    const a = await join(code, "token-first");
+    const b = await join(code, "token-second");
     const level = getLevel(0);
     const cells = [...a.game.cells];
     for (;;) {

@@ -1,6 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
 import { Game, type GameSnapshot, type Placement, viewPlayer } from "../shared/game";
-import { CRYSTALS, STYLES, type ClientMessage, type ServerMessage, VERSION } from "../shared/protocol";
+import { type ClientMessage, type ServerMessage, VERSION } from "../shared/protocol";
 
 /** How long everyone gets to celebrate before the next board appears. */
 const CELEBRATION_MS = 6500;
@@ -45,7 +45,7 @@ export class Room extends DurableObject<Env> {
     this.ctx.acceptWebSocket(server);
     this.setSeat(server, { slot: null, connectedAt: Date.now() });
     this.sweep(true);
-    this.send(server, this.lobby(this.game));
+    this.send(server, { t: "lobby", version: VERSION });
     return new Response(null, { status: 101, webSocket: client });
   }
 
@@ -56,15 +56,7 @@ export class Room extends DurableObject<Env> {
     const { slot } = this.seat(ws);
 
     if (msg.t === "join") {
-      if (slot === null) this.join(ws, game, msg.token, msg.crystal);
-      return;
-    }
-    if (msg.t === "style") {
-      if (game.style === msg.style) return;
-      game.style = msg.style;
-      this.save();
-      this.broadcast({ t: "style", style: game.style });
-      this.announceLobby();
+      if (slot === null) this.join(ws, game, msg.token);
       return;
     }
     if (slot === null || !game.players.has(slot)) return;
@@ -124,7 +116,7 @@ export class Room extends DurableObject<Env> {
     this.game = null;
   }
 
-  private join(ws: WebSocket, game: Game, token: string, crystal: (typeof CRYSTALS)[number]) {
+  private join(ws: WebSocket, game: Game, token: string) {
     // The same iPad coming back before its old connection was noticed as dead takes its place over, tile and all.
     let player = game.playerByToken(token);
     if (player) {
@@ -135,15 +127,14 @@ export class Room extends DurableObject<Env> {
         }
       }
     } else {
-      const result = game.join(token, crystal);
-      if (typeof result === "string") return this.send(ws, { t: "refused", why: result });
-      player = result;
+      const seated = game.join(token);
+      if (!seated) return this.send(ws, { t: "full" });
+      player = seated;
       this.broadcast({ t: "joined", player: viewPlayer(player) }, ws);
     }
     this.setSeat(ws, { ...this.seat(ws), slot: player.slot });
     this.save();
     this.send(ws, { t: "welcome", slot: player.slot, game: game.view() });
-    this.announceLobby();
   }
 
   private async vacate(ws: WebSocket) {
@@ -158,7 +149,6 @@ export class Room extends DurableObject<Env> {
     if (returned) await this.placed(slot, returned);
     else this.save();
     this.broadcast({ t: "left", slot });
-    this.announceLobby();
   }
 
   private async placed(slot: number, p: Placement) {
@@ -213,17 +203,6 @@ export class Room extends DurableObject<Env> {
       if (ws !== except && this.seat(ws).slot !== null) this.send(ws, msg);
     }
   }
-
-  /** Reaches only the iPads that are still choosing a crystal. */
-  private announceLobby() {
-    for (const ws of this.ctx.getWebSockets()) {
-      if (this.seat(ws).slot === null) this.send(ws, this.lobby(this.game!));
-    }
-  }
-
-  private lobby(game: Game): ServerMessage {
-    return { t: "lobby", version: VERSION, taken: game.takenCrystals(), style: game.style };
-  }
 }
 
 function parse(raw: string | ArrayBuffer): ClientMessage | null {
@@ -237,14 +216,12 @@ function parse(raw: string | ArrayBuffer): ClientMessage | null {
   if (typeof m !== "object" || m === null) return null;
   switch (m.t) {
     case "join":
-      return typeof m.token === "string" && m.token.length >= 8 && m.token.length <= 64 && (CRYSTALS as readonly unknown[]).includes(m.crystal)
+      return typeof m.token === "string" && m.token.length >= 8 && m.token.length <= 64
         ? (m as ClientMessage)
         : null;
     case "pick":
     case "drop":
       return Number.isInteger(m.cell) ? (m as ClientMessage) : null;
-    case "style":
-      return (STYLES as readonly unknown[]).includes(m.style) ? (m as ClientMessage) : null;
     case "move":
     case "shuffle":
       return m as ClientMessage;

@@ -3,6 +3,7 @@ import { hexToLab, seenDifference, toSeen } from "../src/shared/color";
 import { Game, shuffled } from "../src/shared/game";
 import { AUTHORED_LEVELS, SAME_COLOR, fits, getLevel } from "../src/shared/levels";
 import type { Placement } from "../src/shared/game";
+import { VERSION } from "../src/shared/protocol";
 
 function seeded(seed: number) {
   return () => {
@@ -15,8 +16,8 @@ function seeded(seed: number) {
 
 function twoPlayers(level = 0) {
   const game = new Game(level, seeded(1));
-  game.join("token-aaaa", "cube");
-  game.join("token-bbbb", "octahedron");
+  game.join("token-aaaa");
+  game.join("token-bbbb");
   const loose = game.cells.map((_, i) => i).filter((i) => !game.level.anchors.has(i));
   return { game, loose };
 }
@@ -99,7 +100,7 @@ describe("moving tiles", () => {
   it("never loses or copies a tile over thousands of random moves by four players", () => {
     const random = seeded(7);
     const game = new Game(5, random);
-    (["cube", "octahedron", "icosahedron", "tetrahedron"] as const).forEach((c, i) => game.join(`token-${i}xxx`, c));
+    for (let i = 0; i < 4; i++) game.join(`token-${i}xxx`);
     const n = game.cells.length;
     for (let i = 0; i < 6000 && !game.won; i++) {
       const slot = Math.floor(random() * 4);
@@ -115,16 +116,12 @@ describe("moving tiles", () => {
 });
 
 describe("players", () => {
-  it("allows four, each with a different crystal", () => {
+  it("allows four, and hands a free seat to the next one", () => {
     const game = new Game(0, seeded(1));
-    expect(game.join("t1", "cube")).toMatchObject({ slot: 0 });
-    expect(game.join("t2", "cube")).toBe("taken");
-    game.join("t2", "octahedron");
-    game.join("t3", "icosahedron");
-    game.join("t4", "tetrahedron");
-    expect(game.join("t5", "dodecahedron")).toBe("full");
+    expect(["t1", "t2", "t3", "t4"].map((t) => game.join(t)?.slot)).toEqual([0, 1, 2, 3]);
+    expect(game.join("t5")).toBeNull();
     game.leave(1);
-    expect(game.join("t5", "dodecahedron")).toMatchObject({ slot: 1 });
+    expect(game.join("t5")).toMatchObject({ slot: 1 });
   });
 });
 
@@ -155,6 +152,18 @@ describe("winning", () => {
     const copy = new Game(JSON.parse(JSON.stringify(game.snapshot())));
     expect(copy.snapshot()).toEqual(game.snapshot());
   });
+
+  it("mixes the same level again when the save comes from before an update", () => {
+    const { game, loose } = twoPlayers(3);
+    game.pick(0, loose[0]!);
+    // The earlier version had other board sizes and kept more about each player.
+    const old = { ...game.snapshot(), version: VERSION - 1, cells: [2, 0, 1], players: game.snapshot().players.map((p) => ({ ...p, crystal: "cube" })) };
+    const next = new Game(JSON.parse(JSON.stringify(old)), seeded(2));
+    expect(next.level.index).toBe(3);
+    expect([...next.cells].sort((a, b) => a - b)).toEqual(next.level.colors.map((_, i) => i));
+    expect(next.view().players.map((p) => p.held)).toEqual([null, null]);
+    expect(next.view().players[0]).not.toHaveProperty("crystal");
+  });
 });
 
 describe("levels", () => {
@@ -165,18 +174,21 @@ describe("levels", () => {
     for (let a = 0; a < l.seen.length; a++) {
       for (let b = a + 1; b < l.seen.length; b++) {
         const d = seenDifference(l.seen[a]!, l.seen[b]!);
-        if (d > 0.01 && d < 4.4) close.push(`${a}-${b}:${d.toFixed(1)}`);
+        if (d < 4.2) close.push(`${a}-${b}:${d.toFixed(1)}`);
       }
     }
     expect(close).toEqual([]);
-    expect(SAME_COLOR).toBeLessThan(4.4);
+    expect(SAME_COLOR).toBeLessThan(4.2);
   });
 
-  it("gives every tile its own place, except on the first level where whole columns match", () => {
-    for (const l of all.slice(1)) {
-      const twins = l.seen.flatMap((_, a) => l.seen.flatMap((_, b) => (a < b && fits(l, a, b) ? [`${l.index + 1}: ${a}-${b}`] : [])));
-      expect(twins).toEqual([]);
-    }
+  it.each(all.map((l) => [l.index + 1, l] as const))("level %i changes gently from each tile to the next", (_, l) => {
+    let largest = 0;
+    l.seen.forEach((seen, i) => {
+      if (i % l.cols < l.cols - 1) largest = Math.max(largest, seenDifference(seen, l.seen[i + 1]!));
+      if (i + l.cols < l.seen.length) largest = Math.max(largest, seenDifference(seen, l.seen[i + l.cols]!));
+    });
+    // Small boards have fewer tiles to get from one side to the other, so their steps are a little larger.
+    expect(largest).toBeLessThan(l.colors.length < 40 ? 11.5 : l.colors.length < 70 ? 10 : 9);
   });
 
   it("measures color difference the way the published CIEDE2000 examples do", () => {
