@@ -1,0 +1,21 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "gradient-repair",
+  "main": "src/worker/index.ts",
+  "compatibility_date": "2026-12-17",
+  "upload_source_maps": true,
+  "observability": { "enabled": true },
+  // Wrangler builds the page itself, so "wrangler dev" and "wrangler deploy" need no step before them.
+  "build": { "command": "npm run build", "watch_dir": ["src/client", "src/shared"] },
+  "assets": {
+    "directory": "./dist",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*"]
+  },
+  "durable_objects": {
+    "bindings": [{ "name": "ROOM", "class_name": "Room" }]
+  },
+  "exports": {
+    "Room": { "type": "durable-object", "storage": "sqlite" }
+  }
+}

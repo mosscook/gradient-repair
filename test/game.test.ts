@@ -1,0 +1,192 @@
+import { describe, expect, it } from "vitest";
+import { labDistance } from "../src/shared/color";
+import { Game, shuffled } from "../src/shared/game";
+import { AUTHORED_LEVELS, SAME_COLOR, fits, getLevel } from "../src/shared/levels";
+import type { Placement } from "../src/shared/game";
+
+function seeded(seed: number) {
+  return () => {
+    seed = (seed + 0x6d2b79f5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function twoPlayers(level = 0) {
+  const game = new Game(level, seeded(1));
+  game.join("token-aaaa", "cube");
+  game.join("token-bbbb", "octahedron");
+  const loose = game.cells.map((_, i) => i).filter((i) => !game.level.anchors.has(i));
+  return { game, loose };
+}
+
+/** Works through the board with ordinary moves until at most `spare` tiles are wrong. */
+function solve(game: Game, slot: number, spare = 0) {
+  const wrong = () => game.cells.flatMap((t, c) => (fits(game.level, t, c) ? [] : [c]));
+  while (wrong().length > spare) {
+    const to = wrong()[0]!;
+    const from = wrong().find((c) => fits(game.level, game.cells[c]!, to))!;
+    expect(game.pick(slot, from).ok).toBe(true);
+    expect(game.drop(slot, to).ok).toBe(true);
+  }
+}
+
+describe("moving tiles", () => {
+  it("swaps: the displaced tile goes to the carrier's spot", () => {
+    const { game, loose } = twoPlayers();
+    const [a, b] = loose as [number, number];
+    const [ta, tb] = [game.cells[a]!, game.cells[b]!];
+    expect(game.pick(0, a)).toEqual({ ok: true, value: { cell: a, tile: ta } });
+    expect(game.cells[a]).toBe(-1);
+    const r = game.drop(0, b) as { ok: true; value: Placement };
+    expect(r.value).toEqual({ cell: b, tile: ta, home: a, sent: tb });
+    expect([game.cells[a], game.cells[b]]).toEqual([tb, ta]);
+    expect(game.players.get(0)!.held).toBeNull();
+  });
+
+  it("reserves the empty spot for its carrier", () => {
+    const { game, loose } = twoPlayers();
+    const [a, b] = loose as [number, number];
+    game.pick(0, a);
+    game.pick(1, b);
+    expect(game.drop(1, a)).toEqual({ ok: false, why: "reserved" });
+    expect(game.pick(1, a).ok).toBe(false);
+    expect(game.players.get(1)!.held).toMatchObject({ home: b });
+  });
+
+  it("cancels when the tile is put back on its own spot", () => {
+    const { game, loose } = twoPlayers();
+    const before = [...game.cells];
+    game.pick(0, loose[0]!);
+    expect(game.drop(0, loose[0]!)).toMatchObject({ ok: true, value: { sent: null } });
+    expect(game.cells).toEqual(before);
+  });
+
+  it("gives a contested tile to whoever was first, and the other keeps carrying", () => {
+    const { game, loose } = twoPlayers();
+    const [a, b] = loose as [number, number];
+    game.pick(0, a);
+    game.pick(1, b);
+    expect(game.drop(0, b)).toEqual({ ok: false, why: "reserved" });
+    expect(game.players.get(0)!.held).not.toBeNull();
+  });
+
+  it("keeps anchors in place", () => {
+    const { game, loose } = twoPlayers();
+    const anchor = [...game.level.anchors][0]!;
+    expect(game.pick(0, anchor)).toEqual({ ok: false, why: "anchor" });
+    game.pick(0, loose[0]!);
+    expect(game.drop(0, anchor)).toEqual({ ok: false, why: "anchor" });
+  });
+
+  it("refuses cells that do not exist and a second tile", () => {
+    const { game, loose } = twoPlayers();
+    for (const cell of [-1, 999]) expect(game.pick(0, cell).ok).toBe(false);
+    game.pick(0, loose[0]!);
+    expect(game.pick(0, loose[1]!)).toEqual({ ok: false, why: "busy" });
+    for (const cell of [-1, 999]) expect(game.drop(0, cell).ok).toBe(false);
+  });
+
+  it("sends a tile home when its carrier leaves", () => {
+    const { game, loose } = twoPlayers();
+    const before = [...game.cells];
+    game.pick(0, loose[0]!);
+    expect(game.leave(0)).toMatchObject({ cell: loose[0], sent: null });
+    expect(game.cells).toEqual(before);
+  });
+
+  it("never loses or copies a tile over thousands of random moves by four players", () => {
+    const random = seeded(7);
+    const game = new Game(5, random);
+    (["cube", "octahedron", "icosahedron", "tetrahedron"] as const).forEach((c, i) => game.join(`token-${i}xxx`, c));
+    const n = game.cells.length;
+    for (let i = 0; i < 6000 && !game.won; i++) {
+      const slot = Math.floor(random() * 4);
+      const cell = Math.floor(random() * n);
+      if (game.players.get(slot)!.held) game.drop(slot, cell);
+      else game.pick(slot, cell);
+      const held = [...game.players.values()].flatMap((p) => (p.held ? [p.held.tile] : []));
+      const all = [...game.cells.filter((t) => t >= 0), ...held].sort((x, y) => x - y);
+      expect(all).toEqual(Array.from({ length: n }, (_, k) => k));
+      for (const a of game.level.anchors) expect(game.cells[a]).toBe(a);
+    }
+  });
+});
+
+describe("players", () => {
+  it("allows four, each with a different crystal", () => {
+    const game = new Game(0, seeded(1));
+    expect(game.join("t1", "cube")).toMatchObject({ slot: 0 });
+    expect(game.join("t2", "cube")).toBe("taken");
+    game.join("t2", "octahedron");
+    game.join("t3", "icosahedron");
+    game.join("t4", "tetrahedron");
+    expect(game.join("t5", "dodecahedron")).toBe("full");
+    game.leave(1);
+    expect(game.join("t5", "dodecahedron")).toMatchObject({ slot: 1 });
+  });
+});
+
+describe("winning", () => {
+  it.each([0, 1, 4, 5])("level %i can be finished with ordinary moves, and only the last one wins", (n) => {
+    const { game } = twoPlayers(n);
+    solve(game, 0, 2);
+    expect(game.won).toBe(false);
+    solve(game, 0);
+    expect(game.won).toBe(true);
+  });
+
+  it("does not win while the last tile is still in someone's hands", () => {
+    const { game, loose } = twoPlayers();
+    game.pick(1, loose[0]!);
+    game.leave(1);
+    solve(game, 0);
+    game.won = false;
+    game.pick(0, loose[0]!);
+    expect(game.won).toBe(false);
+    game.drop(0, loose[0]!);
+    expect(game.won).toBe(true);
+  });
+
+  it("restores exactly from a snapshot", () => {
+    const { game, loose } = twoPlayers();
+    game.pick(0, loose[0]!);
+    const copy = new Game(JSON.parse(JSON.stringify(game.snapshot())));
+    expect(copy.snapshot()).toEqual(game.snapshot());
+  });
+});
+
+describe("levels", () => {
+  const all = Array.from({ length: AUTHORED_LEVELS + 10 }, (_, i) => getLevel(i));
+
+  it.each(all.map((l) => [l.index + 1, l] as const))("level %i has colors that are either clearly different or the same", (_, l) => {
+    const close: string[] = [];
+    for (let a = 0; a < l.colors.length; a++) {
+      for (let b = a + 1; b < l.colors.length; b++) {
+        const d = labDistance(l.colors[a]!, l.colors[b]!);
+        if (d > 0.001 && d < 0.016) close.push(`${a}-${b}:${d.toFixed(4)}`);
+      }
+    }
+    expect(close).toEqual([]);
+    expect(SAME_COLOR).toBeLessThan(0.016);
+  });
+
+  it("starts every loose tile in a wrong place", () => {
+    for (const l of all) {
+      for (let seed = 0; seed < 5; seed++) {
+        const cells = shuffled(l, seeded(seed));
+        expect(cells.filter((t, c) => !l.anchors.has(c) && fits(l, t, c))).toEqual([]);
+        expect([...cells].sort((a, b) => a - b)).toEqual(cells.map((_, i) => i));
+      }
+    }
+  });
+
+  it("grows the board while the share of anchors shrinks", () => {
+    const authored = all.slice(0, AUTHORED_LEVELS);
+    const share = (i: number) => authored[i]!.anchors.size / authored[i]!.colors.length;
+    for (let i = 1; i < authored.length; i++) expect(authored[i]!.colors.length).toBeGreaterThanOrEqual(authored[i - 1]!.colors.length);
+    expect(share(0)).toBeGreaterThan(share(5));
+    expect(share(5)).toBeGreaterThan(share(11));
+  });
+});
