@@ -90,9 +90,60 @@ input {
 input::placeholder { color: var(--quiet); letter-spacing: 0; text-transform: none; }
 form button { min-height: 52px; border-radius: 26px; padding: 0 24px; }
 
-#level, #menu-open { position: absolute; top: calc(18px + var(--safe-t)); height: 48px; padding: 0 20px; border-radius: 24px; background: rgb(39 40 44 / 0.88); display: flex; align-items: center; font-size: 17px; color: var(--quiet); }
+.pill { height: 48px; padding: 0 20px; border-radius: 24px; background: rgb(39 40 44 / 0.88); display: flex; align-items: center; justify-content: center; font-size: 17px; color: var(--quiet); }
+#level, #corner { position: absolute; top: calc(18px + var(--safe-t)); }
 #level { left: calc(18px + var(--safe-l)); font-variant-numeric: tabular-nums; }
-#menu-open { right: calc(18px + var(--safe-r)); }
+#corner { right: calc(18px + var(--safe-r)); display: flex; flex-direction: column; gap: 10px; transition: right 0.5s ease; }
+#menu-open { padding-right: calc(20px - 0.14em); }
+
+/* What the color is called. It sits in the free space beside the board, or below it in portrait. */
+#name {
+  position: absolute;
+  right: calc(12px + var(--safe-r));
+  bottom: calc(24px + var(--safe-b));
+  width: 146px;
+  padding: 16px 14px 14px;
+  border-radius: 24px;
+  background: rgb(32 33 37 / 0.92);
+  display: grid;
+  gap: 14px;
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity 0.45s, visibility 0.45s, right 0.5s ease;
+}
+#name.on { opacity: 1; visibility: visible; }
+.names { display: grid; gap: 6px; }
+.poetic { font-size: 18px; line-height: 1.2; overflow-wrap: anywhere; }
+.standard { font-size: 15px; line-height: 1.3; color: var(--quiet); }
+#name button { min-height: 44px; background: var(--raised-more); font-size: 16px; }
+#name button[aria-pressed="true"] { background: none; color: var(--quiet); }
+
+#saved {
+  position: fixed;
+  inset: 0 0 0 auto;
+  width: calc(300px + var(--safe-r));
+  padding: calc(18px + var(--safe-t)) calc(18px + var(--safe-r)) calc(18px + var(--safe-b)) 22px;
+  background: #202125;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  transform: translateX(100%);
+  visibility: hidden;
+  transition: transform 0.5s ease, visibility 0.5s;
+}
+.saved-open #saved { transform: none; visibility: visible; }
+.saved-open #corner { right: calc(318px + var(--safe-r)); }
+.saved-open #name { right: calc(312px + var(--safe-r)); }
+#saved header { display: flex; align-items: center; justify-content: space-between; }
+#saved h2 { font-size: 19px; font-weight: 500; }
+#saved-empty { color: var(--quiet); line-height: 1.45; }
+#saved ul { flex: 1; min-height: 0; margin: 0; padding: 0; list-style: none; overflow-y: auto; touch-action: pan-y; overscroll-behavior: contain; }
+#saved li { display: grid; grid-template-columns: 52px minmax(0, 1fr) auto; gap: 14px; align-items: center; padding: 10px 0; }
+.swatch { width: 52px; height: 52px; border-radius: 16px; }
+#saved li .poetic { font-size: 17px; }
+#saved li .standard { font-size: 14px; margin-top: 3px; }
+#saved li button { width: 44px; min-height: 44px; padding: 0; background: none; color: var(--quiet); font-size: 22px; font-weight: 400; }
+#saved-list:empty, #saved-list:empty + #saved-copy, #saved-empty[hidden] { display: none; }
 
 #stick {
   position: absolute;
@@ -157,9 +208,18 @@ dialog .code { color: var(--text); }
   transition: opacity 0.6s;
 }
 #toast.on { opacity: 1; }
+.saved-open #toast { left: calc(50% - 150px - var(--safe-r) / 2); }
 [data-screen="home"] #toast { max-width: calc(100vw - 40px); bottom: calc(2vh + var(--safe-b)); }
 @media (orientation: portrait) {
-  [data-screen="play"] #toast { left: calc(168px + var(--safe-l)); right: 16px; bottom: calc(62px + var(--safe-b)); transform: none; width: auto; max-width: none; }
+  /* The space below the board belongs to the joystick and the color name, so hints go above it. */
+  [data-screen="play"] #toast { bottom: auto; top: calc(84px + var(--safe-t)); max-width: calc(100vw - 32px); }
+  #corner { flex-direction: row-reverse; }
+  #name { left: calc(168px + var(--safe-l)); width: auto; grid-template-columns: minmax(0, 1fr) auto; align-items: center; padding: 18px 18px 18px 22px; bottom: calc(44px + var(--safe-b)); }
+  .saved-open #corner { right: calc(18px + var(--safe-r)); }
+  .saved-open #toast { max-width: calc(100vw - 332px); }
+}
+@media (max-width: 560px) {
+  .saved-open #name { right: calc(12px + var(--safe-r)); }
 }
 @media (max-height: 520px) {
   #home h1 { top: 3vh; font-size: 28px; }

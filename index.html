@@ -29,10 +29,30 @@
     </main>
 
     <section id="play">
-      <div id="level"></div>
-      <button id="menu-open" aria-label="Game menu"><span class="code"></span></button>
+      <div id="level" class="pill"></div>
+      <div id="corner">
+        <button id="menu-open" class="pill" aria-label="Game menu"><span class="code"></span></button>
+        <button id="saved-open" class="pill" aria-expanded="false" aria-controls="saved">Colors</button>
+      </div>
+      <div id="name" inert>
+        <div class="names" aria-live="polite">
+          <p id="name-poetic" class="poetic"></p>
+          <p id="name-standard" class="standard"></p>
+        </div>
+        <button id="save">Save</button>
+      </div>
       <div id="stick" aria-hidden="true"><div id="knob"></div></div>
     </section>
+
+    <aside id="saved" aria-label="Saved colors" inert>
+      <header>
+        <h2>Saved colors</h2>
+        <button id="saved-close">Close</button>
+      </header>
+      <p id="saved-empty">Pick up a tile to see its name, then tap Save to keep it here.</p>
+      <ul id="saved-list"></ul>
+      <button id="saved-copy">Copy list</button>
+    </aside>
 
     <dialog id="menu">
       <div id="qr"></div>

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { hexToLab, seenDifference, toSeen } from "../src/shared/color";
+import names from "../src/client/names.json";
+import { hexToLab, labToHex, seenDifference, toSeen } from "../src/shared/color";
 import { Game, shuffled } from "../src/shared/game";
 import { AUTHORED_LEVELS, SAME_COLOR, fits, getLevel } from "../src/shared/levels";
 import type { Placement } from "../src/shared/game";
@@ -189,6 +190,19 @@ describe("levels", () => {
     });
     // Small boards have fewer tiles to get from one side to the other, so their steps are a little larger.
     expect(largest).toBeLessThan(l.colors.length < 40 ? 11.5 : l.colors.length < 70 ? 10 : 9);
+  });
+
+  it("has a name of its own for every tile (run scripts/names.mjs after changing a level)", () => {
+    const known = names as unknown as Record<string, string[]>;
+    for (let i = 0; i < AUTHORED_LEVELS + 24; i++) {
+      const hexes = getLevel(i).colors.map(labToHex);
+      expect(hexes.filter((hex) => !known[hex]?.[0] || !known[hex]?.[1])).toEqual([]);
+      expect(new Set(hexes.map((hex) => known[hex]![0])).size).toBe(hexes.length);
+    }
+  });
+
+  it("turns colors back into the same hex code", () => {
+    for (const hex of ["#000000", "#ffffff", "#1c6d8e", "#ffc7c1"]) expect(labToHex(hexToLab(hex))).toBe(hex);
   });
 
   it("measures color difference the way the published CIEDE2000 examples do", () => {

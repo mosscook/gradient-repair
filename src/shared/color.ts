@@ -95,3 +95,8 @@ export function seenDifference([L1, a1, b1]: Seen, [L2, a2, b2]: Seen): number {
   const twist = -2 * Math.sqrt(c ** 7 / (c ** 7 + 25 ** 7)) * Math.sin(60 * rad * Math.exp(-(((h - 275) / 25) ** 2)));
   return Math.sqrt(dL * dL + dC * dC + dH * dH + twist * dC * dH);
 }
+
+export function labToHex(lab: Lab): string {
+  const byte = (v: number) => Math.round(255 * (v <= 0.0031308 ? 12.92 * v : 1.055 * v ** (1 / 2.4) - 0.055));
+  return `#${labToRgb(lab).map((v) => byte(v).toString(16).padStart(2, "0")).join("")}`;
+}

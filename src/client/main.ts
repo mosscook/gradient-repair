@@ -1,10 +1,12 @@
 import qrcode from "qrcode-generator";
 import { CODE_PATTERN, type ServerMessage, VERSION } from "../shared/protocol";
+import { labToHex } from "../shared/color";
 import { Backdrop } from "./backdrop";
 import { Connection } from "./connection";
 import { Gestures } from "./gestures";
 import { Joystick } from "./joystick";
 import { Match } from "./match";
+import { type NamedColor, Palette, nameOf } from "./palette";
 import { Sound } from "./sound";
 import { type Insets, View } from "./view";
 
@@ -15,6 +17,10 @@ const view = new View(canvas);
 const sound = new Sound();
 const joystick = new Joystick($("stick"), $("knob"), () => match?.actHere());
 
+const palette = new Palette(() => {
+  frame();
+  showName();
+});
 let backdrop: Backdrop | null = new Backdrop(view);
 let match: Match | null = null;
 let connection: Connection | null = null;
@@ -36,11 +42,12 @@ function insets(screen: Screen): Insets {
   const portrait = h > w;
   if (screen === "home") return { top: h * 0.2, bottom: Math.max(250, h * 0.38), left: 32, right: 32 };
   // In landscape the joystick sits beside the board, in portrait below it.
-  return portrait ? { top: 76, bottom: 196, left: 14, right: 14 } : { top: 28, bottom: 28, left: 168, right: 168 };
+  return portrait ? { top: 76, bottom: 196, left: 14, right: 14 } : { top: 28, bottom: 28, left: 168, right: palette.open ? 468 : 168 };
 }
 
 function show(screen: Screen) {
   document.body.dataset.screen = screen;
+  if (screen === "home") palette.toggle(false);
   joystick.enabled = screen === "play";
   joystick.release();
   gestures.reset();
@@ -186,6 +193,32 @@ canvas.addEventListener(
 for (const el of [canvas, $("stick")]) el.addEventListener("touchstart", (e) => e.preventDefault(), { passive: false });
 for (const type of ["gesturestart", "gesturechange", "dblclick", "contextmenu"]) document.addEventListener(type, (e) => e.preventDefault());
 
+// ---- The color this player is looking at
+
+let named: NamedColor | null = null;
+let shownTile = "";
+const tileKey = () => (match?.lookingAt == null ? "" : `${match.level.index}:${match.lookingAt}`);
+function showName() {
+  const tile = match?.lookingAt ?? null;
+  if (tileKey() !== shownTile) {
+    shownTile = tileKey();
+    // An old name stays readable while the card fades away.
+    if (tile !== null) named = nameOf(labToHex(match!.level.colors[tile]!));
+    $("name").classList.toggle("on", tile !== null);
+    $("name").inert = tile === null;
+    if (tile !== null) {
+      $("name-poetic").textContent = named!.poetic;
+      $("name-standard").textContent = named!.standard;
+    }
+  }
+  const saved = named !== null && palette.has(named.hex);
+  $("save").textContent = saved ? "Saved" : "Save";
+  $("save").setAttribute("aria-pressed", String(saved));
+}
+$("save").addEventListener("click", () => {
+  if (named) palette.flip(named);
+});
+
 // ---- Menu
 
 const menu = $<HTMLDialogElement>("menu");
@@ -249,7 +282,10 @@ document.addEventListener("visibilitychange", () => {
 
 // ---- Drawing
 
-const advance = (dt: number) => (match ?? backdrop)?.update(dt);
+const advance = (dt: number) => {
+  (match ?? backdrop)?.update(dt);
+  if (tileKey() !== shownTile) showName();
+};
 const draw = () => (match ?? backdrop)?.draw();
 
 let running = true;
@@ -278,7 +314,11 @@ if (location.hostname === "localhost") {
 }
 
 show("home");
-new ResizeObserver(frame).observe(canvas);
+// Resizing wipes the canvas, so it is drawn again at once.
+new ResizeObserver(() => {
+  frame();
+  draw();
+}).observe(canvas);
 requestAnimationFrame(tick);
 const linked = location.pathname.slice(1).toUpperCase();
 if (CODE_PATTERN.test(linked)) void enter(linked);

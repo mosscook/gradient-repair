@@ -55,6 +55,8 @@ export class Match {
   /** What this iPad expects to be carrying once the room has answered everything it sent. */
   private carrying = false;
   private unanswered = 0;
+  /** A fixed tile this player tapped to read its name. */
+  private reading: number | null = null;
   private aimShown = 0;
   private homeShown = 0;
   private readonly aim = [0, 0, 0];
@@ -94,7 +96,13 @@ export class Match {
     for (const p of game.players) this.addPlayer(p);
     this.letGo();
     this.unanswered = 0;
+    this.reading = null;
     this.carrying = this.me?.held != null;
+  }
+
+  /** The tile whose color this player is looking at: the one in the gel, or a fixed one they tapped. */
+  get lookingAt(): number | null {
+    return this.me?.held?.tile ?? this.reading;
   }
 
   private letGo() {
@@ -152,7 +160,9 @@ export class Match {
     if (cell < 0 || !this.me || this.won) return;
     this.letGo();
     this.goal = this.tiles.place(cell);
-    this.act(cell);
+    // Fixed tiles can't be picked up, but a tap still shows what their color is called.
+    this.reading = !this.carrying && this.level.anchors.has(cell) ? cell : null;
+    if (this.reading === null) this.act(cell);
   }
 
   /** A finger resting on a tile takes it. If something is being carried already, the lens comes to the finger. */
@@ -172,6 +182,7 @@ export class Match {
   drag(dx: number, dy: number) {
     if (!this.me || this.won) return;
     this.dragging = true;
+    this.reading = null;
     if (this.finger) {
       this.finger.x += dx;
       this.finger.y += dy;
@@ -326,6 +337,7 @@ export class Match {
   private steer(body: Body, dt: number) {
     const stick = this.won ? { x: 0, y: 0 } : this.joystick.read();
     const pushing = Math.hypot(stick.x, stick.y) > 0.06;
+    if (pushing) this.reading = null;
     if (pushing && !this.dragging) this.goal = null;
     if (this.finger) {
       const at = this.view.toBoard(this.finger.x, this.finger.y - ABOVE_FINGER);
