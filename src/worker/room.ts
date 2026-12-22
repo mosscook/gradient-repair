@@ -1,6 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
 import { Game, type GameSnapshot, type Placement, viewPlayer } from "../shared/game";
-import { CRYSTALS, type ClientMessage, type ServerMessage } from "../shared/protocol";
+import { CRYSTALS, STYLES, type ClientMessage, type ServerMessage } from "../shared/protocol";
 
 /** How long everyone gets to celebrate before the next board appears. */
 const CELEBRATION_MS = 6500;
@@ -45,7 +45,7 @@ export class Room extends DurableObject<Env> {
     this.ctx.acceptWebSocket(server);
     this.setSeat(server, { slot: null, connectedAt: Date.now() });
     this.sweep(true);
-    this.send(server, { t: "lobby", taken: this.game.takenCrystals() });
+    this.send(server, this.lobby(this.game));
     return new Response(null, { status: 101, webSocket: client });
   }
 
@@ -57,6 +57,14 @@ export class Room extends DurableObject<Env> {
 
     if (msg.t === "join") {
       if (slot === null) this.join(ws, game, msg.token, msg.crystal);
+      return;
+    }
+    if (msg.t === "style") {
+      if (game.style === msg.style) return;
+      game.style = msg.style;
+      this.save();
+      this.broadcast({ t: "style", style: game.style });
+      this.announceLobby();
       return;
     }
     if (slot === null || !game.players.has(slot)) return;
@@ -209,8 +217,12 @@ export class Room extends DurableObject<Env> {
   /** Reaches only the iPads that are still choosing a crystal. */
   private announceLobby() {
     for (const ws of this.ctx.getWebSockets()) {
-      if (this.seat(ws).slot === null) this.send(ws, { t: "lobby", taken: this.game!.takenCrystals() });
+      if (this.seat(ws).slot === null) this.send(ws, this.lobby(this.game!));
     }
+  }
+
+  private lobby(game: Game): ServerMessage {
+    return { t: "lobby", taken: game.takenCrystals(), style: game.style };
   }
 }
 
@@ -231,6 +243,8 @@ function parse(raw: string | ArrayBuffer): ClientMessage | null {
     case "pick":
     case "drop":
       return Number.isInteger(m.cell) ? (m as ClientMessage) : null;
+    case "style":
+      return (STYLES as readonly unknown[]).includes(m.style) ? (m as ClientMessage) : null;
     case "move":
     case "shuffle":
       return m as ClientMessage;

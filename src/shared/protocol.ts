@@ -4,6 +4,10 @@ export const MAX_PLAYERS = 4;
 export const CRYSTALS = ["tetrahedron", "cube", "octahedron", "dodecahedron", "icosahedron", "triacontahedron"] as const;
 export type Crystal = (typeof CRYSTALS)[number];
 
+/** How the players are drawn. It is one setting for the whole game, so everyone sees the same thing. */
+export const STYLES = ["crystals", "droppers"] as const;
+export type Style = (typeof STYLES)[number];
+
 /** Room codes leave out vowels, so they never spell a word, and letters that look alike. */
 export const CODE_LETTERS = "BCDFGHJKLMNPQRSTVWXZ";
 export const CODE_PATTERN = /^[BCDFGHJKLMNPQRSTVWXZ]{4}$/;
@@ -36,6 +40,7 @@ export interface GameView {
   /** Tile in each cell, or -1 where a tile has been lifted out. */
   cells: number[];
   won: boolean;
+  style: Style;
   players: PlayerView[];
 }
 
@@ -44,13 +49,15 @@ export type ClientMessage =
   | ({ t: "move" } & Motion)
   | { t: "pick"; cell: number }
   | { t: "drop"; cell: number }
-  | { t: "shuffle" };
+  | { t: "shuffle" }
+  /** Allowed before joining too, from the screen where crystals are chosen. */
+  | { t: "style"; style: Style };
 
 export type Refusal = "anchor" | "reserved" | "empty" | "busy";
 
 export type ServerMessage =
   /** Sent before joining, so the picker can show which crystals are taken. */
-  | { t: "lobby"; taken: Crystal[] }
+  | { t: "lobby"; taken: Crystal[]; style: Style }
   | { t: "refused"; why: "taken" | "full" }
   | { t: "welcome"; slot: number; game: GameView }
   | { t: "game"; game: GameView }
@@ -61,4 +68,5 @@ export type ServerMessage =
   /** `cell` got the carried tile. `sent` is the tile that flew to `home`, or null when the tile was put back. */
   | { t: "dropped"; slot: number; cell: number; tile: number; home: number; sent: number | null }
   | { t: "nope"; why: Refusal }
+  | { t: "style"; style: Style }
   | { t: "won" };

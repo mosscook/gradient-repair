@@ -15,6 +15,8 @@ export interface BoardPlan {
 export interface Carrier {
   readonly grip: Vector3;
   readonly tilt: { x: number; z: number };
+  /** Soaks tiles up instead of holding them. */
+  readonly soaks: boolean;
 }
 
 export const TRAY_COLOR = "#f3f2ee";
@@ -29,6 +31,9 @@ type Move =
   | { kind: "wait"; left: number }
   | { kind: "lift"; t: number; from: Vector3; by: Carrier }
   | { kind: "held"; by: Carrier }
+  | { kind: "soak"; t: number; from: Vector3; by: Carrier }
+  | { kind: "inside" }
+  | { kind: "pour"; t: number }
   | { kind: "fly"; t: number; time: number; from: Vector3; fromSize: number; arc: number; flips: number }
   | { kind: "hop"; t: number };
 
@@ -125,9 +130,12 @@ export class Board {
       this.center(cell, this.tiles[tile]!.at);
     });
 
-    const pins = new InstancedMesh(pinShape, new MeshBasicMaterial({ color: "#1c1c22", transparent: true, opacity: 0.55, depthWrite: false }), Math.max(1, anchors.size));
+    const pins = new InstancedMesh(pinShape, new MeshBasicMaterial({ transparent: true, opacity: 0.6, depthWrite: false }), Math.max(1, anchors.size));
     pins.count = anchors.size;
-    [...anchors].forEach((cell, i) => pins.setMatrixAt(i, matrix.makeTranslation(this.center(cell, goal).setY(0.004))));
+    [...anchors].forEach((cell, i) => {
+      pins.setMatrixAt(i, matrix.makeTranslation(this.center(cell, goal).setY(0.004)));
+      pins.setColorAt(i, color.set(colors[cell]![0] < 0.5 ? "#ffffff" : "#1c1c22"));
+    });
     this.group.add(pins);
 
     this.targetInk = new MeshBasicMaterial({ color: "#000000" });
@@ -163,8 +171,8 @@ export class Board {
     return this.tileOf[cell] ?? -1;
   }
 
-  colorOf(tile: number): string {
-    return `#${new Color().setRGB(...labToRgb(this.plan.colors[tile]!), LinearSRGBColorSpace).getHexString()}`;
+  colorOf(tile: number): Color {
+    return new Color().setRGB(...labToRgb(this.plan.colors[tile]!), LinearSRGBColorSpace);
   }
 
   /** Drops the tiles in one after another from the top left corner. */
@@ -182,7 +190,8 @@ export class Board {
     const t = this.tiles[tile]!;
     if (cell >= 0) this.tileOf[cell] = -1;
     t.cell = -1;
-    t.move = instantly ? { kind: "held", by } : { kind: "lift", t: 0, from: t.at.clone(), by };
+    if (by.soaks) t.move = instantly ? { kind: "inside" } : { kind: "soak", t: 0, from: t.at.clone(), by };
+    else t.move = instantly ? { kind: "held", by } : { kind: "lift", t: 0, from: t.at.clone(), by };
     this.pixelsStale = true;
     const ring = new Mesh(holeRing, new MeshBasicMaterial({ color: ringColor }));
     this.center(cell, ring.position).setY(-TRAY_DEPTH + 0.004);
@@ -194,7 +203,12 @@ export class Board {
   /** The carried tile goes down on `cell`, and the tile that was there, if any, leaps to `home`. */
   place(cell: number, tile: number, home: number, sent: number | null) {
     this.tileOf[cell] = tile;
-    this.send(tile, cell, 0.2, 0.12, 0);
+    const t = this.tiles[tile]!;
+    if (t.move.kind === "soak" || t.move.kind === "inside") {
+      t.cell = cell;
+      t.size = 0;
+      t.move = { kind: "pour", t: 0 };
+    } else this.send(tile, cell, 0.2, 0.12, 0);
     if (sent !== null) {
       this.tileOf[home] = sent;
       const far = this.center(cell, new Vector3()).distanceTo(this.center(home, goal));
@@ -266,6 +280,33 @@ export class Board {
           t.size += (CARRIED_SIZE - t.size) * k;
           t.tiltX += (m.by.tilt.x - t.tiltX) * k;
           t.tiltZ += (m.by.tilt.z - t.tiltZ) * k;
+          break;
+        }
+        case "soak": {
+          // The tile melts into a blob in its cell, then runs up into the tip.
+          m.t = Math.min(1, m.t + dt / 0.46);
+          const u = Math.max(0, (m.t - 0.55) / 0.45);
+          t.size = 1 - 0.97 * m.t ** 1.6;
+          t.at.lerpVectors(m.from, m.by.grip, u * u);
+          t.tiltX = t.tiltZ = Math.sin(m.t * 30) * 0.05;
+          if (m.t >= 1) t.move = { kind: "inside" };
+          break;
+        }
+        case "inside":
+          t.size = 0;
+          break;
+        case "pour": {
+          // The color lands as a drop and spreads out to fill the cell, a touch too far at first.
+          m.t = Math.min(1, m.t + dt / 0.42);
+          const u = Math.max(0, (m.t - 0.2) / 0.8);
+          this.center(t.cell, t.at);
+          t.at.y = Math.sin(u * Math.PI) * 0.05;
+          t.tiltX = t.tiltZ = 0;
+          t.size = u === 0 ? 0 : 1 + 1.9 * (u - 1) ** 3 + 0.9 * (u - 1) ** 2;
+          if (m.t >= 1) {
+            t.move = { kind: "rest" };
+            this.onLand(t.cell);
+          }
           break;
         }
         case "fly": {

@@ -1,5 +1,5 @@
 import { type Level, fits, getLevel } from "./levels";
-import type { Crystal, GameView, Held, Motion, PlayerView, Refusal } from "./protocol";
+import type { Crystal, GameView, Held, Motion, PlayerView, Refusal, Style } from "./protocol";
 import { MAX_PLAYERS } from "./protocol";
 
 export interface Player extends PlayerView {
@@ -11,6 +11,8 @@ export interface GameSnapshot {
   level: number;
   cells: number[];
   won: boolean;
+  /** Missing in games saved before there was a choice. */
+  style?: Style;
   players: Player[];
 }
 
@@ -48,6 +50,7 @@ export class Game {
   level: Level;
   cells: number[];
   won = false;
+  style: Style = "crystals";
   players = new Map<number, Player>();
 
   constructor(from: GameSnapshot | number = 0, private random: () => number = Math.random) {
@@ -58,16 +61,17 @@ export class Game {
       this.level = getLevel(from.level);
       this.cells = [...from.cells];
       this.won = from.won;
+      this.style = from.style ?? "crystals";
       for (const p of from.players) this.players.set(p.slot, structuredClone(p));
     }
   }
 
   snapshot(): GameSnapshot {
-    return { level: this.level.index, cells: [...this.cells], won: this.won, players: [...this.players.values()] };
+    return { level: this.level.index, cells: [...this.cells], won: this.won, style: this.style, players: [...this.players.values()] };
   }
 
   view(): GameView {
-    return { level: this.level.index, cells: this.cells, won: this.won, players: [...this.players.values()].map(viewPlayer) };
+    return { level: this.level.index, cells: this.cells, won: this.won, style: this.style, players: [...this.players.values()].map(viewPlayer) };
   }
 
   playerByToken(token: string): Player | undefined {

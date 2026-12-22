@@ -1,8 +1,8 @@
 import { Color, Vector3 } from "three";
 import { getLevel, type Level } from "../shared/levels";
-import type { ClientMessage, GameView, Held, Motion, PlayerView, ServerMessage } from "../shared/protocol";
+import type { ClientMessage, GameView, Held, Motion, PlayerView, ServerMessage, Style } from "../shared/protocol";
+import { type Avatar, makeAvatar } from "./avatar";
 import { Board } from "./board";
-import { Character } from "./character";
 import type { Controls } from "./controls";
 import { type Body, bumpInto, moveBody } from "./physics";
 import type { Sound } from "./sound";
@@ -28,17 +28,21 @@ interface Me {
 }
 
 interface Player {
-  character: Character;
+  avatar: Avatar;
+  crystal: PlayerView["crystal"];
   held: Held | null;
   now: Body;
   source: Friend | Me;
   dust: number;
+  /** In contact with this iPad's own player. */
+  touching: boolean;
 }
 
 /** Everything on the board while playing: tiles, friends, and this iPad's own player. */
 export class Match {
   level!: Level;
   won = false;
+  style: Style = "crystals";
   private board!: Board;
   private readonly players = new Map<number, Player>();
   private readonly sparks = new Sparks();
@@ -74,6 +78,7 @@ export class Match {
     this.board?.dispose();
     this.level = getLevel(game.level);
     this.won = game.won;
+    this.style = game.style;
     this.board = new Board(this.level, game.cells, this.stage.look, (cell) => this.landed(cell));
     this.stage.add(this.board.group);
     for (const slot of [...this.players.keys()]) this.remove(slot);
@@ -106,9 +111,8 @@ export class Match {
         const p = this.players.get(m.slot);
         if (!p) break;
         p.held = { tile: m.tile, home: m.cell };
-        p.character.carrying = true;
-        p.character.pick();
-        this.board.lift(m.cell, m.tile, p.character, p.character.accent);
+        p.avatar.pick(this.board.colorOf(m.tile));
+        this.board.lift(m.cell, m.tile, p.avatar, p.avatar.accent);
         if (m.slot === this.slot) {
           this.waitingUntil = 0;
           this.sound.pick();
@@ -119,8 +123,7 @@ export class Match {
         const p = this.players.get(m.slot);
         if (p) {
           p.held = null;
-          p.character.carrying = false;
-          p.character.drop();
+          p.avatar.drop();
         }
         this.board.place(m.cell, m.tile, m.home, m.sent);
         if (m.slot === this.slot) this.waitingUntil = 0;
@@ -130,12 +133,22 @@ export class Match {
         this.waitingUntil = 0;
         this.refuse();
         break;
+      case "style":
+        this.style = m.style;
+        for (const p of this.players.values()) this.dress(p);
+        break;
       case "won":
         this.won = true;
         this.board.celebrate();
         this.sound.win();
         break;
     }
+  }
+
+  /** The color this player is carrying, for the ring around the round button. */
+  get carried(): string | null {
+    const held = this.me?.held;
+    return held ? `#${this.board.colorOf(held.tile).getHexString()}` : null;
   }
 
   /** What the round button would do right now. */
@@ -174,10 +187,11 @@ export class Match {
         if (wall.force > 1.5) this.hit(me, wall.force);
         for (const p of this.players.values()) {
           if (p === me) continue;
-          const bump = bumpInto(body, p.now);
+          const bump = bumpInto(body, p.now, p.touching, STEP);
+          p.touching = bump.touching;
           if (bump.force > 1.2) {
             this.hit(me, bump.force);
-            p.character.jolt(bump.force * 0.6);
+            p.avatar.jolt(bump.force * 0.6);
           }
         }
       }
@@ -187,21 +201,21 @@ export class Match {
     for (const p of this.players.values()) {
       if (p.source.kind === "friend") this.follow(p, p.source);
       const { x, y, vx, vy, skidding } = p.now;
-      p.character.ground = this.board.groundAt(x, y);
-      p.character.cheering = this.won;
+      p.avatar.ground = this.board.groundAt(x, y);
+      p.avatar.cheering = this.won;
       const wx = x - (cols - 1) / 2;
       const wz = y - (rows - 1) / 2;
-      p.character.update({ x: wx, z: wz, vx, vz: vy, skidding }, dt);
+      p.avatar.update({ x: wx, z: wz, vx, vz: vy, skidding }, dt);
       p.dust -= dt;
-      if (skidding && p.dust < 0) {
+      if (skidding && !p.avatar.soaks && p.dust < 0) {
         p.dust = 0.035;
         spot.set(wx, 0.05, wz);
-        this.sparks.burst(spot, p.character.accent, 1, 0.8, { x: vx * 0.35, z: vy * 0.35 });
+        this.sparks.burst(spot, p.avatar.accent, 1, 0.8, { x: vx * 0.35, z: vy * 0.35 });
       }
     }
 
     const target = this.action();
-    this.board.aim(target.ready ? target.cell : -1, me?.character.accent ?? null);
+    this.board.aim(target.ready ? target.cell : -1, me?.avatar.accent ?? null);
     this.board.update(dt);
     this.sparks.update(dt);
   }
@@ -214,27 +228,39 @@ export class Match {
 
   private addPlayer(view: PlayerView) {
     this.remove(view.slot);
-    const character = new Character(view.crystal, this.stage.look);
     const { x, y, vx, vy } = view.motion;
     const body: Body = { x, y, vx, vy, skidding: false };
     const mine = view.slot === this.slot;
     const player: Player = {
-      character,
+      avatar: makeAvatar(this.style, view.crystal, this.stage.look),
+      crystal: view.crystal,
       held: view.held,
       now: body,
       source: mine ? { kind: "me", body } : { kind: "friend", track: [{ ...view.motion, at: this.clock }] },
       dust: 0,
+      touching: false,
     };
     this.players.set(view.slot, player);
-    this.stage.add(character.root);
-    if (view.held) {
-      character.carrying = true;
-      this.board.lift(view.held.home, view.held.tile, character, character.accent, true);
-    }
+    this.stage.add(player.avatar.root);
+    this.fill(player);
+  }
+
+  /** Redraws a player in the current style, still carrying whatever they had. */
+  private dress(p: Player) {
+    p.avatar.dispose();
+    p.avatar = makeAvatar(this.style, p.crystal, this.stage.look);
+    this.stage.add(p.avatar.root);
+    this.fill(p);
+  }
+
+  private fill({ avatar, held }: Player) {
+    if (!held) return;
+    avatar.pick(this.board.colorOf(held.tile), true);
+    this.board.lift(held.home, held.tile, avatar, avatar.accent, true);
   }
 
   private remove(slot: number) {
-    this.players.get(slot)?.character.dispose();
+    this.players.get(slot)?.avatar.dispose();
     this.players.delete(slot);
   }
 
@@ -279,12 +305,12 @@ export class Match {
   }
 
   private hit(p: Player, force: number) {
-    p.character.jolt(force * 0.7);
+    p.avatar.jolt(force * 0.7);
     this.sound.bump(force);
   }
 
   private refuse() {
-    this.me?.character.jolt(2);
+    this.me?.avatar.jolt(2);
     this.sound.nope();
   }
 

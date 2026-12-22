@@ -25,7 +25,9 @@ const COAST_BRAKE = 10.5;
 const TURN_GRIP = 5;
 const RIM = 0.28;
 const WALL_BOUNCE = 0.5;
-export const BODY_RADIUS = 0.3;
+const BODY_RADIUS = 0.27;
+/** How hard overlapping friends push apart. It is weaker than running, so a run always gets through. */
+const SQUEEZE = 34;
 
 /** Bigger boards get a faster run so that crossing them never feels like a chore. */
 export const topSpeed = (arena: Arena) => 3.9 + 0.23 * Math.min(12, arena.cols);
@@ -76,20 +78,25 @@ export function moveBody(b: Body, input: { x: number; y: number }, carrying: boo
   return { force };
 }
 
-/** Lets friends jostle. Each iPad moves only its own player, so both sides of a bump are worked out separately. */
-export function bumpInto(b: Body, other: { x: number; y: number; vx: number; vy: number }): Bump {
+/**
+ * Lets friends jostle. Each iPad moves only its own player, so both sides of a bump are worked out separately.
+ * Friends are soft: you bounce when you first touch, but you can always squeeze in, so nobody can block a
+ * tile by standing on it. `touching` says whether these two were already in contact.
+ */
+export function bumpInto(b: Body, other: { x: number; y: number; vx: number; vy: number }, touching: boolean, dt: number): Bump & { touching: boolean } {
   const dx = b.x - other.x;
   const dy = b.y - other.y;
   const d = Math.hypot(dx, dy);
   const reach = BODY_RADIUS * 2;
-  if (d >= reach || d < 1e-4) return { force: 0 };
+  if (d >= reach || d < 1e-4) return { force: 0, touching: false };
   const nx = dx / d;
   const ny = dy / d;
-  b.x += nx * (reach - d) * 0.5;
-  b.y += ny * (reach - d) * 0.5;
+  const push = (reach - d) * SQUEEZE * dt;
+  b.vx += nx * push;
+  b.vy += ny * push;
   const closing = (b.vx - other.vx) * nx + (b.vy - other.vy) * ny;
-  if (closing >= 0) return { force: 0 };
-  b.vx -= closing * nx * 0.9;
-  b.vy -= closing * ny * 0.9;
-  return { force: -closing };
+  if (touching || closing >= 0) return { force: 0, touching: true };
+  b.vx -= closing * nx * 0.7;
+  b.vy -= closing * ny * 0.7;
+  return { force: -closing, touching: true };
 }

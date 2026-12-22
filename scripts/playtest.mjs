@@ -46,7 +46,7 @@ const check = (ok, what) => {
 const state = (page) =>
   page.evaluate(() => {
     const m = window.playtest.match();
-    return { level: m.level.index, won: m.won, cells: [...m.board.tileOf], players: [...m.players].map(([slot, p]) => ({ slot, held: p.held, x: p.now.x, y: p.now.y })) };
+    return { level: m.level.index, won: m.won, cells: [...m.board.tileOf], players: [...m.players].map(([slot, p]) => ({ slot, held: p.held, x: p.now.x, y: p.now.y })), style: m.style };
   });
 
 // Joining
@@ -105,6 +105,16 @@ const holding = (await state(pads[2])).players.find((p) => p.slot === 0);
 check(holding.held !== null, "tapping the button picks up a tile, and friends see it");
 check((await first.textContent("#action")) === "Put back", "the button offers to put it back");
 await shoot(first, "6-carrying");
+
+// Switching everyone to droppers from the menu, in the middle of a carry
+await first.tap("#menu-open");
+await first.tap('#menu [data-style="droppers"]');
+await first.tap("#menu-close");
+await first.waitForTimeout(300);
+const switched = await Promise.all(pads.map(state));
+check(switched.every((s) => s.style === "droppers"), "switching to droppers changes all four iPads");
+check(switched.every((s) => s.players.find((p) => p.slot === 0).held?.tile === holding.held.tile), "the carried tile survives the switch");
+await shoot(first, "6-carrying-dropper");
 await first.tap("#action");
 await first.waitForTimeout(400);
 check((await state(pads[2])).players.every((p) => p.held === null), "tapping again puts it back");

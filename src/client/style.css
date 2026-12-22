@@ -108,6 +108,18 @@ h2 { font-size: clamp(28px, 5vw, 46px); font-weight: 800; letter-spacing: -0.025
 #crystals span { padding-bottom: 6px; font-size: clamp(12px, 1.7vw, 17px); font-weight: 700; }
 #crystals button:disabled { cursor: default; color: var(--soft); transform: none; }
 
+.switch { display: flex; padding: 5px; border-radius: 30px; background: #e4e4e6; }
+.switch button { min-height: 44px; border-radius: 22px; background: none; }
+.switch button[aria-pressed="true"] { background: var(--ink); color: #fff; }
+#choose .switch {
+  position: absolute;
+  bottom: calc(7vh + var(--safe-b));
+  left: 50%;
+  transform: translateX(-50%);
+  background: var(--paper);
+  pointer-events: auto;
+}
+
 .pill {
   position: absolute;
   top: calc(16px + var(--safe-t));
@@ -139,7 +151,8 @@ h2 { font-size: clamp(28px, 5vw, 46px); font-weight: 800; letter-spacing: -0.025
   font-size: 21px;
   line-height: 1.1;
   touch-action: none;
-  transition: transform 0.12s;
+  box-shadow: 0 0 0 9px var(--carried, transparent);
+  transition: transform 0.12s, box-shadow 0.25s;
 }
 #action:active { transform: scale(0.92); }
 #action[aria-disabled="true"] { background: #97979f; }

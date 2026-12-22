@@ -1,17 +1,18 @@
 import { Vector3 } from "three";
 import { hexToLab } from "../shared/color";
-import { CRYSTALS, type Crystal } from "../shared/protocol";
+import { CRYSTALS, type Crystal, type Style } from "../shared/protocol";
+import { type Avatar, makeAvatar } from "./avatar";
 import { Board } from "./board";
-import { Character } from "./character";
 import type { Stage } from "./stage";
 
 const STEPS = ["#ff7a6b", "#ffc163", "#f4ec8a", "#6fd6a4", "#4a9fe8", "#7a5ad8"];
 const at = new Vector3();
 
-/** All six crystals standing in a row, for the title screen and for choosing one. */
+/** All six characters standing in a row, for the title screen and for choosing one. */
 export class Lineup {
   private readonly board: Board;
-  private readonly crystals: Character[];
+  private crystals: Avatar[] = [];
+  private style: Style | null = null;
   private taken: readonly Crystal[] = [];
   private waveAt = 2;
   private waving = -1;
@@ -19,8 +20,17 @@ export class Lineup {
   constructor(private readonly stage: Stage) {
     const plan = { cols: 6, rows: 1, colors: STEPS.map(hexToLab), anchors: new Set<number>() };
     this.board = new Board(plan, [0, 1, 2, 3, 4, 5], stage.look);
-    this.crystals = CRYSTALS.map((c) => new Character(c, stage.look));
-    stage.add(this.board.group, ...this.crystals.map((c) => c.root));
+    stage.add(this.board.group);
+    this.setStyle("crystals");
+  }
+
+  setStyle(style: Style) {
+    if (style === this.style) return;
+    this.style = style;
+    this.crystals.forEach((c) => c.dispose());
+    this.crystals = CRYSTALS.map((c) => makeAvatar(style, c, this.stage.look));
+    this.stage.add(...this.crystals.map((c) => c.root));
+    this.setTaken(this.taken);
   }
 
   setTaken(taken: readonly Crystal[]) {

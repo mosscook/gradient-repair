@@ -1,19 +1,11 @@
 import { CircleGeometry, Color, Group, Mesh, MeshBasicMaterial, SphereGeometry, Vector3 } from "three";
 import type { Crystal } from "../shared/protocol";
+import { ACCENTS, type Avatar, type AvatarMotion, INK } from "./avatar";
 import { type BoardLook, crystalMaterial } from "./crystal-material";
 import { Limb } from "./limb";
 import { buildPolyhedron, surfacePoint } from "./polyhedra";
+import { Sway } from "./sway";
 
-export const ACCENTS: Record<Crystal, string> = {
-  tetrahedron: "#f0483e",
-  cube: "#2a74f0",
-  octahedron: "#0f9d6c",
-  dodecahedron: "#f09a00",
-  icosahedron: "#7d45f0",
-  triacontahedron: "#f04f9e",
-};
-
-const INK = "#25252b";
 const BODY_Y = 0.68;
 const HIP = { x: 0.085, y: 0.47 };
 const LEG = 0.5;
@@ -30,23 +22,13 @@ const shadowShape = new CircleGeometry(0.23, 28).rotateX(-Math.PI / 2);
 const damp = (rate: number, dt: number) => 1 - Math.exp(-rate * dt);
 const smooth = (t: number) => t * t * (3 - 2 * t);
 
-export interface CharacterMotion {
-  x: number;
-  z: number;
-  vx: number;
-  vz: number;
-  skidding: boolean;
-}
-
 /** One crystal with stick arms and legs. All of its movement is worked out from how fast it is going and what it is doing. */
-export class Character {
+export class Character implements Avatar {
   readonly root = new Group();
   readonly accent: Color;
-  /** Where the middle of a carried tile should be, in world space. */
   readonly grip = new Vector3();
-  carrying = false;
+  readonly soaks = false;
   cheering = false;
-  /** Height of the ground under the feet. */
   ground = 0;
 
   private readonly body = new Group();
@@ -62,14 +44,8 @@ export class Character {
 
   private yaw = 0;
   private stride = Math.random();
-  private leanX = 0;
-  private leanZ = 0;
-  private leanVX = 0;
-  private leanVZ = 0;
-  private lastVX = 0;
-  private lastVZ = 0;
-  private squash = 0;
-  private squashV = 0;
+  private readonly sway = new Sway(0.02, 0.03, 0.45);
+  private carrying = false;
   private height = 0;
   private idle = 0;
   private clock = Math.random() * 10;
@@ -82,11 +58,6 @@ export class Character {
     const tint = this.accent.clone().lerp(new Color("#ffffff"), 0.35);
     this.material = crystalMaterial(poly, tint, this.accent.getHSL({ h: 0, s: 0, l: 0 }).h, look);
     this.gem = new Mesh(poly.geometry, this.material);
-    this.gem.onBeforeRender = () => {
-      this.material.uniforms.uToWorld!.value.copy(this.gem.matrixWorld);
-      this.material.uniforms.uToLocal!.value.copy(this.gem.matrixWorld).invert();
-      this.material.uniformsNeedUpdate = true;
-    };
     this.body.add(this.gem);
 
     const ink = new MeshBasicMaterial({ color: INK });
@@ -117,26 +88,27 @@ export class Character {
     this.root.add(this.body, this.shadow);
   }
 
-  pick() {
-    this.action = { kind: "pick", t: 0 };
+  pick(_color: Color, instantly = false) {
+    this.carrying = true;
+    if (!instantly) this.action = { kind: "pick", t: 0 };
     this.idle = 0;
   }
 
   drop() {
+    this.carrying = false;
     this.action = { kind: "drop", t: 0 };
     this.idle = 0;
   }
 
-  /** A quick squash, for bumps and landings. */
   jolt(amount: number) {
-    this.squashV -= Math.min(5, amount);
+    this.sway.jolt(-amount);
   }
 
   set faded(on: boolean) {
     this.material.uniforms.uFade!.value = on ? 1 : 0;
   }
 
-  update(m: CharacterMotion, dt: number) {
+  update(m: AvatarMotion, dt: number) {
     if (dt <= 0) return;
     this.clock += dt;
     const speed = Math.hypot(m.vx, m.vz);
@@ -153,19 +125,8 @@ export class Character {
     const toLocal = (x: number, z: number) => [x * cos - z * sin, x * sin + z * cos] as const;
     const [vx, vz] = toLocal(m.vx, m.vz);
 
-    // Lean into pushes and away from brakes, on a spring so it wobbles back.
-    const [ax, az] = toLocal((m.vx - this.lastVX) / dt, (m.vz - this.lastVZ) / dt);
-    this.lastVX = m.vx;
-    this.lastVZ = m.vz;
-    const limit = (v: number, k: number) => Math.max(-k, Math.min(k, v));
-    const wantX = limit(ax * 0.02 + vx * 0.02, 0.45);
-    const wantZ = limit(az * 0.02 + vz * 0.035, 0.45);
-    this.leanVX += ((wantX - this.leanX) * 190 - this.leanVX * 17) * dt;
-    this.leanVZ += ((wantZ - this.leanZ) * 190 - this.leanVZ * 17) * dt;
-    this.leanX += this.leanVX * dt;
-    this.leanZ += this.leanVZ * dt;
-    this.squashV += (-this.squash * 320 - this.squashV * 15) * dt;
-    this.squash = limit(this.squash + this.squashV * dt, 0.35);
+    const { leanX, leanZ, squash } = this.sway;
+    this.sway.update(m.vx, m.vz, this.yaw, dt);
     this.height += (this.ground - this.height) * damp(16, dt);
 
     let crouch = 0;
@@ -174,7 +135,7 @@ export class Character {
       this.action.t += dt;
       const t = this.action.t / (this.action.kind === "pick" ? PICK_TIME : DROP_TIME);
       if (t >= 1) {
-        if (this.action.kind === "pick") this.squashV += 2.6;
+        if (this.action.kind === "pick") this.sway.jolt(2.6);
         this.action = null;
       } else {
         reachDown = Math.sin(Math.PI * Math.min(1, t * 1.15));
@@ -197,10 +158,10 @@ export class Character {
     const bob = this.cheering || m.skidding ? 0 : running * (0.018 + 0.006 * speed) * Math.cos(this.stride * Math.PI * 4);
     const breath = (1 - running) * Math.sin(this.clock * 2.4) * 0.008;
 
-    const wide = 1 - this.squash * 0.5;
-    this.body.scale.set(wide, 1 + this.squash, wide);
-    this.body.position.set(this.leanX * 0.3, BODY_Y - crouch + bob + breath + hop - (m.skidding ? 0.05 : 0), this.leanZ * 0.3);
-    this.body.rotation.set(this.leanZ + reachDown * 0.35, 0, -this.leanX);
+    const wide = 1 - squash * 0.5;
+    this.body.scale.set(wide, 1 + squash, wide);
+    this.body.position.set(leanX * 0.3, BODY_Y - crouch + bob + breath + hop - (m.skidding ? 0.05 : 0), leanZ * 0.3);
+    this.body.rotation.set(leanZ + reachDown * 0.35, 0, -leanX);
     this.body.updateMatrix();
 
     for (let i = 0; i < 2; i++) {
@@ -251,14 +212,13 @@ export class Character {
     this.root.rotation.y = this.yaw;
     this.shadow.position.y = 0.006;
     this.shadow.scale.setScalar(1 - hop * 0.8);
-    this.grip.set(this.leanX * 0.55, 1.2 + bob * 1.4 + hop, this.leanZ * 0.55).applyAxisAngle(UP, this.yaw).add(this.root.position);
+    this.grip.set(leanX * 0.55, 1.2 + bob * 1.4 + hop, leanZ * 0.55).applyAxisAngle(UP, this.yaw).add(this.root.position);
   }
 
-  /** How far a carried tile tips over, in world space. */
   get tilt() {
     return {
-      x: this.leanZ * 0.6 * Math.cos(this.yaw) - this.leanX * -0.6 * Math.sin(this.yaw),
-      z: -(this.leanX * 0.6 * Math.cos(this.yaw) + this.leanZ * 0.6 * Math.sin(this.yaw)),
+      x: this.sway.leanZ * 0.6 * Math.cos(this.yaw) - this.sway.leanX * -0.6 * Math.sin(this.yaw),
+      z: -(this.sway.leanX * 0.6 * Math.cos(this.yaw) + this.sway.leanZ * 0.6 * Math.sin(this.yaw)),
     };
   }
 

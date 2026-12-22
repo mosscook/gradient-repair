@@ -42,7 +42,11 @@ export function buildPolyhedron(crystal: Crystal): Polyhedron {
     if (axis.lengthSq() > 1e-9) p.applyAxisAngle(axis.clone().normalize(), angle);
     p.applyAxisAngle(y, shape.spin).multiplyScalar(shape.size / reach);
   }
+  return buildConvex(points);
+}
 
+/** Finds the flat faces around a set of corner points. The center must be inside. */
+export function buildConvex(points: Vector3[]): Polyhedron {
   // Every plane through three corners with all the other corners behind it is a face.
   const faces: Polyhedron["faces"] = [];
   const eps = 1e-5;

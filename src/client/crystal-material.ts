@@ -1,4 +1,4 @@
-import { Color, type IUniform, Matrix4, ShaderMaterial, type Texture, Vector2, Vector4 } from "three";
+import { Color, type IUniform, Matrix4, ShaderMaterial, type Texture, Vector2, Vector3, Vector4 } from "three";
 import type { Polyhedron } from "./polyhedra";
 
 /** What the crystals see through themselves: the tile colors, one pixel per cell. Shared by every crystal. */
@@ -39,6 +39,9 @@ const fragmentShader = /* glsl */ `
   uniform float uTime;
   uniform float uSeed;
   uniform float uFade;
+  uniform vec3 uLiquid;
+  // Slope of the liquid's surface, and its height.
+  uniform vec3 uFill;
   uniform sampler2D uBoard;
   uniform vec2 uBoardSize;
   uniform vec3 uTray;
@@ -113,14 +116,20 @@ const fragmentShader = /* glsl */ `
     seen *= exp(-(1.0 - uTint) * pg * 1.1);
     seen = seen * 0.92 + 0.07;
 
+    // The liquid keeps the tile's exact color, so it can be compared with the board.
+    float depth = uFill.z + dot(uFill.xy, vLocal.xz) - vLocal.y;
+    float wet = smoothstep(-0.004, 0.004, depth);
+    seen = mix(seen, uLiquid * (1.0 + 0.35 * (1.0 - smoothstep(0.0, 0.02, abs(depth)))), wet);
+    mirror *= 1.0 - 0.6 * wet;
+
     vec3 col = mix(seen, studio(normalize(mat3(uToWorld) * reflect(d, n))), mirror);
 
     // Thin film, like a soap bubble. Each face starts from a different color.
     float face = dot(flatN, vec3(0.9, 0.55, 1.3));
     vec3 film = 0.5 + 0.5 * cos(6.28318 * (vec3(0.0, 0.33, 0.67) + facing * 1.15 + face * 0.55 + uSeed + uTime * 0.05));
-    col += (film - 0.32) * (0.16 + 0.5 * pow(1.0 - facing, 1.5));
+    col += (film - 0.32) * (0.16 + 0.5 * pow(1.0 - facing, 1.5)) * (1.0 - 0.85 * wet);
 
-    col += vec3(0.5) * (1.0 - smoothstep(0.003, 0.011, vEdge));
+    col += vec3(0.5) * (1.0 - smoothstep(0.003, 0.011, vEdge)) * (1.0 - 0.5 * wet);
     col = mix(col, vec3(dot(col, vec3(0.3, 0.6, 0.1))) * 0.35 + 0.55, uFade);
     gl_FragColor = vec4(max(col, 0.0), 1.0);
     #include <colorspace_fragment>
@@ -132,7 +141,7 @@ export function crystalMaterial(poly: Polyhedron, tint: Color, seed: number, loo
     const f = poly.faces[i];
     return f ? new Vector4(f.normal.x, f.normal.y, f.normal.z, f.distance) : new Vector4();
   });
-  return new ShaderMaterial({
+  const material = new ShaderMaterial({
     vertexShader,
     fragmentShader,
     uniforms: {
@@ -144,6 +153,14 @@ export function crystalMaterial(poly: Polyhedron, tint: Color, seed: number, loo
       uTint: { value: tint },
       uSeed: { value: seed },
       uFade: { value: 0 },
+      uLiquid: { value: new Color() },
+      uFill: { value: new Vector3(0, 0, -9) },
     },
   });
+  material.onBeforeRender = (_r, _s, _c, _g, object) => {
+    material.uniforms.uToWorld!.value.copy(object.matrixWorld);
+    material.uniforms.uToLocal!.value.copy(object.matrixWorld).invert();
+    material.uniformsNeedUpdate = true;
+  };
+  return material;
 }

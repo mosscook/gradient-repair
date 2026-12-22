@@ -1,5 +1,5 @@
 import qrcode from "qrcode-generator";
-import { CODE_PATTERN, CRYSTALS, type Crystal, type ServerMessage } from "../shared/protocol";
+import { CODE_PATTERN, CRYSTALS, type Crystal, type ServerMessage, type Style } from "../shared/protocol";
 import { Connection } from "./connection";
 import { Controls } from "./controls";
 import { Lineup } from "./lineup";
@@ -124,6 +124,7 @@ function leave() {
   history.replaceState(null, "", "/");
   openLineup();
   lineup!.setTaken([]);
+  setStyle("crystals");
   show("home");
 }
 
@@ -157,6 +158,16 @@ function setTaken(taken: Crystal[]) {
   });
 }
 
+// The whole game shares one style, so the same switch is on the choosing screen and in the menu.
+function setStyle(style: Style) {
+  lineup?.setStyle(style);
+  $("choose-title").textContent = style === "droppers" ? "Choose your dropper" : "Choose your crystal";
+  document.querySelectorAll<HTMLElement>("[data-style]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.style === style)));
+}
+document.querySelectorAll<HTMLElement>("[data-style]").forEach((b) =>
+  b.addEventListener("click", () => connection?.send({ t: "style", style: b.dataset.style as Style })),
+);
+
 // ---- Messages from the room
 
 function receive(m: ServerMessage) {
@@ -166,6 +177,7 @@ function receive(m: ServerMessage) {
       hideToast();
       openLineup();
       setTaken(m.taken);
+      setStyle(m.style);
       if (document.body.dataset.screen !== "choose") show("choose");
       return;
     case "refused":
@@ -180,6 +192,7 @@ function receive(m: ServerMessage) {
       lineup = null;
       match?.dispose();
       match = new Match(stage, controls, sound, (msg) => connection?.send(msg), m.slot, m.game);
+      setStyle(m.game.style);
       show("play");
       levelChanged();
       if (match.playerCount === 1 && m.game.level === 0) toast(`Friends can join with the code ${code}`, 6000);
@@ -188,6 +201,7 @@ function receive(m: ServerMessage) {
     default:
       match?.receive(m);
       if (m.t === "game") levelChanged();
+      if (m.t === "style") setStyle(m.style);
       if (m.t === "won" && match) {
         $("banner").textContent = "Gradient repaired!";
         $("banner").classList.add("on");
@@ -279,8 +293,10 @@ function advance(dt: number) {
   if (!match) return lineup?.update(dt);
   match.update(dt);
   const { label, ready } = match.action();
-  if (shown !== label + ready) {
-    shown = label + ready;
+  const carried = match.carried;
+  if (shown !== label + ready + carried) {
+    shown = label + ready + carried;
+    actionButton.style.setProperty("--carried", carried ?? "transparent");
     actionButton.textContent = label;
     actionButton.setAttribute("aria-disabled", String(!ready));
   }

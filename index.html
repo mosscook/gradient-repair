@@ -34,10 +34,14 @@
 
     <section id="choose">
       <header>
-        <h2>Choose your crystal</h2>
+        <h2 id="choose-title">Choose your crystal</h2>
         <p>Game code <strong class="code"></strong></p>
       </header>
       <div id="crystals"></div>
+      <div class="switch" role="group" aria-label="Character style">
+        <button type="button" data-style="crystals" aria-pressed="true">Crystals</button>
+        <button type="button" data-style="droppers" aria-pressed="false">Droppers</button>
+      </div>
     </section>
 
     <section id="play">
@@ -52,6 +56,10 @@
       <div id="qr"></div>
       <p>Point an iPad camera here, or enter the code</p>
       <p class="code huge"></p>
+      <div class="switch" role="group" aria-label="Character style">
+        <button type="button" data-style="crystals" aria-pressed="true">Crystals</button>
+        <button type="button" data-style="droppers" aria-pressed="false">Droppers</button>
+      </div>
       <div class="row">
         <button id="shuffle">Mix again</button>
         <button id="mute">Sound off</button>

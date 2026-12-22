@@ -162,10 +162,21 @@ describe("rooms", () => {
     expect(await a.pad.next("dropped")).toMatchObject({ cell: y, home: x, tile: a.game.cells[x], sent: a.game.cells[y] });
   });
 
+  it("switches the character style for everyone, even from the choosing screen", async () => {
+    const { code } = await newRoom();
+    const a = await join(code, "cube");
+    const b = await connect(code);
+    expect((await b.next("lobby")).style).toBe("crystals");
+    b.send({ t: "style", style: "droppers" });
+    expect(await a.pad.next("style")).toEqual({ t: "style", style: "droppers" });
+    expect((await b.next("lobby")).style).toBe("droppers");
+    expect((await join(code, "octahedron")).game.style).toBe("droppers");
+  });
+
   it("ignores nonsense", async () => {
     const { code } = await newRoom();
     const a = await join(code, "cube");
-    for (const m of ["", "{", "null", "[]", '{"t":"pick"}', '{"t":"pick","cell":1.5}', '{"t":"move","x":"a"}', "x".repeat(5000)]) {
+    for (const m of ["", "{", "null", "[]", '{"t":"pick"}', '{"t":"pick","cell":1.5}', '{"t":"move","x":"a"}', '{"t":"style","style":"cats"}', "x".repeat(5000)]) {
       a.pad.send(m as unknown as ClientMessage);
       a.pad["ws"].send(m);
     }
