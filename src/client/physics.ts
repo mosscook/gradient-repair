@@ -1,4 +1,4 @@
-/** How a lens moves, in cells and seconds. It should feel like gel on glass: eager to go, slow to settle. */
+/** How a lens moves, in cells and seconds. It should feel like gel on glass: eager to go, soft to settle. */
 export interface Body {
   x: number;
   y: number;
@@ -19,23 +19,34 @@ export interface Arena {
 const START_PUSH = 17;
 const RUN_PUSH = 8;
 const TURN_GRIP = 5;
-const GLIDE_DRAG = 2.4;
-const GLIDE_STOP = 1.4;
-/** The pull toward a finger or a tapped tile. A little under-damped, so it arrives with a wobble. */
+/** The pull toward a finger or a tapped tile. */
 const PULL = 13;
-const PULL_DAMPING = 0.82;
+const PULL_DAMPING = 0.88;
+/** The softer pull that brings a lens to the middle of a tile after a push or a flick. */
+export const SETTLE = 8.5;
+/** How far ahead of a gliding lens, in seconds, to look for the tile it will stop on. */
+const COAST = 0.2;
+const NUDGE = 0.25;
 const PULL_LIMIT = 26;
 const EDGE = 0.42;
 
 /** Bigger boards get a faster lens, so crossing them never feels like a chore. */
 export const topSpeed = (arena: Arena) => 3.6 + 0.24 * arena.cols;
 
+/** The middle of the tile where a lens comes to rest if nothing pushes it anymore. */
+export function restingPlace(b: Body, { cols, rows }: Arena): Point {
+  // Leaning toward the tile ahead keeps a small nudge from sliding back to where it began.
+  const stop = (at: number, speed: number, count: number) =>
+    Math.min(count - 1, Math.max(0, Math.round(at + speed * COAST + NUDGE * Math.tanh(speed))));
+  return { x: stop(b.x, b.vx, cols), y: stop(b.y, b.vy, rows) };
+}
+
 /** `stick` pushes like a joystick. `goal` pulls to a point and wins when both are given. */
-export function moveBody(b: Body, stick: Point, goal: Point | null, arena: Arena, dt: number) {
+export function moveBody(b: Body, stick: Point, goal: Point | null, arena: Arena, dt: number, pull = PULL) {
   const push = Math.min(1, Math.hypot(stick.x, stick.y));
   if (goal) {
-    b.vx += ((goal.x - b.x) * PULL * PULL - 2 * PULL_DAMPING * PULL * b.vx) * dt;
-    b.vy += ((goal.y - b.y) * PULL * PULL - 2 * PULL_DAMPING * PULL * b.vy) * dt;
+    b.vx += ((goal.x - b.x) * pull * pull - 2 * PULL_DAMPING * pull * b.vx) * dt;
+    b.vy += ((goal.y - b.y) * pull * pull - 2 * PULL_DAMPING * pull * b.vy) * dt;
     slow(b, PULL_LIMIT);
   } else if (push > 0.06) {
     const dx = stick.x / Math.hypot(stick.x, stick.y);
@@ -46,9 +57,6 @@ export function moveBody(b: Body, stick: Point, goal: Point | null, arena: Arena
     b.vx += dx * accel * push * dt - (b.vx - dx * along) * grip;
     b.vy += dy * accel * push * dt - (b.vy - dy * along) * grip;
     slow(b, Math.max(topSpeed(arena) * push, Math.hypot(b.vx, b.vy) - 14 * dt));
-  } else {
-    const speed = Math.hypot(b.vx, b.vy);
-    slow(b, Math.max(0, speed * Math.exp(-GLIDE_DRAG * dt) - GLIDE_STOP * dt));
   }
 
   b.x += b.vx * dt;
@@ -67,14 +75,4 @@ function slow(b: Body, limit: number) {
   if (speed <= limit || speed === 0) return;
   b.vx *= limit / speed;
   b.vy *= limit / speed;
-}
-
-/** Lenses at rest drift apart until they only just touch. Moving ones pass through each other. */
-export function drift(b: Body, other: Point, dt: number) {
-  const dx = b.x - other.x;
-  const dy = b.y - other.y;
-  const d = Math.hypot(dx, dy);
-  if (d >= 0.8 || d < 1e-4) return;
-  b.vx += (dx / d) * (0.8 - d) * 16 * dt;
-  b.vy += (dy / d) * (0.8 - d) * 16 * dt;
 }

@@ -1,19 +1,4 @@
-import table from "./names.json";
-
-export interface NamedColor {
-  hex: string;
-  /** The closest of about 32,000 names collected by the color-names project. */
-  poetic: string;
-  /** The closest of the 267 names in the ISCC-NBS standard. */
-  standard: string;
-}
-
-const NAMES = table as unknown as Record<string, [poetic: string, standard: string]>;
-
-export function nameOf(hex: string): NamedColor {
-  const [poetic, standard] = NAMES[hex] ?? [hex, ""];
-  return { hex, poetic, standard };
-}
+import type { NamedColor } from "./names";
 
 const $ = (id: string) => document.getElementById(id)!;
 const KEY = "savedColors";

@@ -6,7 +6,8 @@ import { Connection } from "./connection";
 import { Gestures } from "./gestures";
 import { Joystick } from "./joystick";
 import { Match } from "./match";
-import { type NamedColor, Palette, nameOf } from "./palette";
+import type { NamedColor } from "./names";
+import { Palette } from "./palette";
 import { Sound } from "./sound";
 import { type Insets, View } from "./view";
 
@@ -129,25 +130,42 @@ function receive(m: ServerMessage) {
       leave();
       toast("Four people are already playing");
       return;
-    case "welcome":
+    case "welcome": {
       hideToast();
-      match = new Match(view, joystick, sound, (msg) => connection?.send(msg), m.slot, m.game, !match);
+      const again = match !== null;
+      match = new Match(view, joystick, sound, (msg) => connection?.send(msg), m.slot, strayed, m.game, !match);
+      void names();
       backdrop = null;
       show("play");
-      levelChanged();
+      levelChanged(!again);
       void keepAwake();
       return;
+    }
     default:
       match?.receive(m);
-      if (m.t === "game") levelChanged();
+      if (m.t === "game") levelChanged(true);
       if (m.t === "picked" && m.slot === match?.mySlot && hint === "tap") showHint("done");
   }
 }
 
-function levelChanged() {
-  $("level").textContent = `Level ${match!.level.index + 1}`;
+/** `fresh` means that the board starts over, and not that this iPad only came back to it. */
+function levelChanged(fresh: boolean) {
   frame();
+  const { x, y } = match!.me!.now;
+  if (fresh) view.start(x, y);
   if (match!.level.index === 0 && !match!.won && hint !== "done") showHint("tap");
+}
+
+let shownProgress = "";
+function showProgress({ level, progress: [done, all] }: Match) {
+  const text = `Level ${level.index + 1} · ${done} of ${all}`;
+  if (text !== shownProgress) $("level").textContent = shownProgress = text;
+}
+
+/** Players often look for a tile's place too far away, so the first few times say where it can be. */
+let straysTold = 0;
+function strayed() {
+  if (straysTold++ < 3) toast("This tile belongs inside the outlined square", 4000);
 }
 
 /** Two quiet lines on the first level say how the game is played. */
@@ -195,22 +213,35 @@ for (const type of ["gesturestart", "gesturechange", "dblclick", "contextmenu"])
 
 // ---- The color this player is looking at
 
+/** The names are a large list, so they load once a game has started. */
+const names = () => import("./names");
+
 let named: NamedColor | null = null;
 let shownTile = "";
 const tileKey = () => (match?.lookingAt == null ? "" : `${match.level.index}:${match.lookingAt}`);
 function showName() {
-  const tile = match?.lookingAt ?? null;
-  if (tileKey() !== shownTile) {
-    shownTile = tileKey();
+  const key = tileKey();
+  if (key !== shownTile) {
+    shownTile = key;
     // An old name stays readable while the card fades away.
-    if (tile !== null) named = nameOf(labToHex(match!.level.colors[tile]!));
-    $("name").classList.toggle("on", tile !== null);
-    $("name").inert = tile === null;
-    if (tile !== null) {
-      $("name-poetic").textContent = named!.poetic;
-      $("name-standard").textContent = named!.standard;
+    $("name").classList.remove("on");
+    $("name").inert = true;
+    if (key) {
+      const hex = labToHex(match!.level.colors[match!.lookingAt!]!);
+      void names().then(({ nameOf }) => {
+        if (shownTile !== key) return;
+        named = nameOf(hex);
+        $("name-poetic").textContent = named.poetic;
+        $("name-standard").textContent = named.standard;
+        $("name").classList.add("on");
+        $("name").inert = false;
+        showSaved();
+      });
     }
   }
+  showSaved();
+}
+function showSaved() {
   const saved = named !== null && palette.has(named.hex);
   $("save").textContent = saved ? "Saved" : "Save";
   $("save").setAttribute("aria-pressed", String(saved));
@@ -285,6 +316,7 @@ document.addEventListener("visibilitychange", () => {
 const advance = (dt: number) => {
   (match ?? backdrop)?.update(dt);
   if (tileKey() !== shownTile) showName();
+  if (match) showProgress(match);
 };
 const draw = () => (match ?? backdrop)?.draw();
 

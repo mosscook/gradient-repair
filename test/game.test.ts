@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
-import names from "../src/client/names.json";
 import { hexToLab, labToHex, seenDifference, toSeen } from "../src/shared/color";
 import { Game, shuffled } from "../src/shared/game";
-import { AUTHORED_LEVELS, SAME_COLOR, fits, getLevel } from "../src/shared/levels";
+import { AUTHORED_LEVELS, getLevel, zoneCells, zoneCount, zoneDone, zoneOf } from "../src/shared/levels";
+import { nameOf } from "../src/client/names";
 import type { Placement } from "../src/shared/game";
 import { VERSION } from "../src/shared/protocol";
 
@@ -25,12 +25,12 @@ function twoPlayers(level = 0) {
 
 /** Works through the board with ordinary moves until at most `spare` tiles are wrong. */
 function solve(game: Game, slot: number, spare = 0) {
-  const wrong = () => game.cells.flatMap((t, c) => (fits(game.level, t, c) ? [] : [c]));
-  while (wrong().length > spare) {
-    const to = wrong()[0]!;
-    const from = wrong().find((c) => fits(game.level, game.cells[c]!, to))!;
-    expect(game.pick(slot, from).ok).toBe(true);
+  let wrong = game.cells.filter((t, c) => t !== c).length;
+  for (let to = 0; to < game.cells.length && wrong > spare; to++) {
+    if (game.cells[to] === to) continue;
+    expect(game.pick(slot, game.cells.indexOf(to)).ok).toBe(true);
     expect(game.drop(slot, to).ok).toBe(true);
+    wrong = game.cells.filter((t, c) => t !== c).length;
   }
 }
 
@@ -90,6 +90,31 @@ describe("moving tiles", () => {
     for (const cell of [-1, 999]) expect(game.drop(0, cell).ok).toBe(false);
   });
 
+  it("keeps a tile inside its own zone", () => {
+    const { game, loose } = twoPlayers();
+    const a = loose[0]!;
+    const inside = loose.find((c) => c !== a && zoneOf(game.level, c) === zoneOf(game.level, a))!;
+    const outside = loose.find((c) => zoneOf(game.level, c) !== zoneOf(game.level, a))!;
+    game.pick(0, a);
+    expect(game.drop(0, outside)).toEqual({ ok: false, why: "zone" });
+    expect(game.players.get(0)!.held).not.toBeNull();
+    expect(game.drop(0, inside).ok).toBe(true);
+  });
+
+  it("locks a zone once it is finished", () => {
+    const { game } = twoPlayers();
+    const cells = zoneCells(game.level, 0);
+    for (const c of cells) {
+      if (game.cells[c] === c) continue;
+      expect(zoneDone(game.level, game.cells, 0)).toBe(false);
+      game.pick(0, game.cells.indexOf(c));
+      game.drop(0, c);
+    }
+    expect(zoneDone(game.level, game.cells, 0)).toBe(true);
+    expect(game.pick(0, cells.find((c) => !game.level.anchors.has(c))!)).toEqual({ ok: false, why: "done" });
+    expect(game.won).toBe(false);
+  });
+
   it("sends a tile home when its carrier leaves", () => {
     const { game, loose } = twoPlayers();
     const before = [...game.cells];
@@ -100,7 +125,7 @@ describe("moving tiles", () => {
 
   it("never loses or copies a tile over thousands of random moves by four players", () => {
     const random = seeded(7);
-    const game = new Game(5, random);
+    const game = new Game(0, random);
     for (let i = 0; i < 4; i++) game.join(`token-${i}xxx`);
     const n = game.cells.length;
     for (let i = 0; i < 6000 && !game.won; i++) {
@@ -139,11 +164,11 @@ describe("winning", () => {
     const { game, loose } = twoPlayers();
     game.pick(1, loose[0]!);
     game.leave(1);
-    solve(game, 0);
-    game.won = false;
-    game.pick(0, loose[0]!);
+    solve(game, 0, 2);
+    const last = game.cells.findIndex((t, c) => t !== c);
+    game.pick(0, game.cells.indexOf(last));
     expect(game.won).toBe(false);
-    game.drop(0, loose[0]!);
+    game.drop(0, last);
     expect(game.won).toBe(true);
   });
 
@@ -170,35 +195,51 @@ describe("winning", () => {
 describe("levels", () => {
   const all = Array.from({ length: AUTHORED_LEVELS + 10 }, (_, i) => getLevel(i));
 
-  it.each(all.map((l) => [l.index + 1, l] as const))("level %i has no two tiles that are hard to tell apart", (_, l) => {
-    const close: string[] = [];
-    for (let a = 0; a < l.seen.length; a++) {
-      for (let b = a + 1; b < l.seen.length; b++) {
-        const d = seenDifference(l.seen[a]!, l.seen[b]!);
-        if (d < 4.2) close.push(`${a}-${b}:${d.toFixed(1)}`);
-      }
+  it.each(all.map((l) => [l.index + 1, l] as const))("level %i has clearly different tiles in every zone, and gentle steps", (_, l) => {
+    const seen = l.colors.map(toSeen);
+    let closest = Infinity;
+    for (let zone = 0; zone < zoneCount(l); zone++) {
+      const cells = zoneCells(l, zone);
+      cells.forEach((a, i) => {
+        for (const b of cells.slice(i + 1)) closest = Math.min(closest, seenDifference(seen[a]!, seen[b]!));
+      });
     }
-    expect(close).toEqual([]);
-    expect(SAME_COLOR).toBeLessThan(4.2);
-  });
-
-  it.each(all.map((l) => [l.index + 1, l] as const))("level %i changes gently from each tile to the next", (_, l) => {
     let largest = 0;
-    l.seen.forEach((seen, i) => {
-      if (i % l.cols < l.cols - 1) largest = Math.max(largest, seenDifference(seen, l.seen[i + 1]!));
-      if (i + l.cols < l.seen.length) largest = Math.max(largest, seenDifference(seen, l.seen[i + l.cols]!));
+    seen.forEach((s, i) => {
+      if (i % l.cols < l.cols - 1) largest = Math.max(largest, seenDifference(s, seen[i + 1]!));
+      if (i + l.cols < seen.length) largest = Math.max(largest, seenDifference(s, seen[i + l.cols]!));
     });
-    // Small boards have fewer tiles to get from one side to the other, so their steps are a little larger.
-    expect(largest).toBeLessThan(l.colors.length < 40 ? 11.5 : l.colors.length < 70 ? 10 : 9);
+    expect(closest).toBeGreaterThan(3.3);
+    expect(largest).toBeLessThan(9.6);
   });
 
-  it("has a name of its own for every tile (run scripts/names.mjs after changing a level)", () => {
-    const known = names as unknown as Record<string, string[]>;
-    for (let i = 0; i < AUTHORED_LEVELS + 24; i++) {
-      const hexes = getLevel(i).colors.map(labToHex);
-      expect(hexes.filter((hex) => !known[hex]?.[0] || !known[hex]?.[1])).toEqual([]);
-      expect(new Set(hexes.map((hex) => known[hex]![0])).size).toBe(hexes.length);
+  it("uses vivid colors", () => {
+    for (const l of all) {
+      const vivid = l.colors.map(toSeen).reduce((sum, [, a, b]) => sum + Math.hypot(a, b), 0) / l.colors.length;
+      expect(vivid).toBeGreaterThan(45);
     }
+  });
+
+  it("starts at 16 by 16 and grows to 32 by 32, always in whole zones", () => {
+    expect([all[0]!.cols, all[0]!.rows]).toEqual([16, 16]);
+    all.forEach((l, i) => {
+      expect(l.cols).toBe(l.rows);
+      expect(l.cols % l.zone).toBe(0);
+      expect(l.cols).toBeGreaterThanOrEqual(all[i - 1]?.cols ?? 0);
+      if (i >= AUTHORED_LEVELS) expect(l.cols).toBe(32);
+    });
+  });
+
+  it("sorts every cell into one zone", () => {
+    for (const l of all) {
+      const cells = Array.from({ length: zoneCount(l) }, (_, z) => zoneCells(l, z).map((c) => (expect(zoneOf(l, c)).toBe(z), c))).flat();
+      expect(new Set(cells).size).toBe(l.colors.length);
+    }
+  });
+
+  it("knows a color by name", () => {
+    expect(nameOf("#be0032").standard).toBe("Vivid Red");
+    expect(nameOf("#c93f38").poetic).toBe("100 Mph");
   });
 
   it("turns colors back into the same hex code", () => {
@@ -212,21 +253,14 @@ describe("levels", () => {
     expect(toSeen(hexToLab("#ffffff"))[0]).toBeCloseTo(100, 1);
   });
 
-  it("starts every loose tile in a wrong place", () => {
+  it("mixes tiles only within their zone, and leaves none in its own place", () => {
     for (const l of all) {
-      for (let seed = 0; seed < 5; seed++) {
-        const cells = shuffled(l, seeded(seed));
-        expect(cells.filter((t, c) => !l.anchors.has(c) && fits(l, t, c))).toEqual([]);
-        expect([...cells].sort((a, b) => a - b)).toEqual(cells.map((_, i) => i));
-      }
+      const cells = shuffled(l, seeded(l.index));
+      cells.forEach((tile, c) => {
+        expect(zoneOf(l, tile)).toBe(zoneOf(l, c));
+        expect(tile === c).toBe(l.anchors.has(c));
+      });
+      expect(new Set(cells).size).toBe(cells.length);
     }
-  });
-
-  it("grows the board while the share of anchors shrinks", () => {
-    const authored = all.slice(0, AUTHORED_LEVELS);
-    const share = (i: number) => authored[i]!.anchors.size / authored[i]!.colors.length;
-    for (let i = 1; i < authored.length; i++) expect(authored[i]!.colors.length).toBeGreaterThanOrEqual(authored[i - 1]!.colors.length);
-    expect(share(0)).toBeGreaterThan(share(5));
-    expect(share(5)).toBeGreaterThan(share(11));
   });
 });

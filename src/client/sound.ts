@@ -71,6 +71,11 @@ export class Sound {
     this.note(110, { from: 1.25, attack: 0.012, length: 0.24, volume: 0.24 });
   }
 
+  /** A finished zone. */
+  zone() {
+    [293.7, 440, 587.3].forEach((f, i) => this.note(f, { at: 0.3 + i * 0.13, attack: 0.05, length: 1.8, volume: 0.1 }));
+  }
+
   join() {
     this.note(392, { length: 1.2, volume: 0.08 });
     this.note(587.3, { at: 0.14, length: 1.4, volume: 0.08 });

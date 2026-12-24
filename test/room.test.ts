@@ -2,7 +2,7 @@ import { env } from "cloudflare:workers";
 import { evictDurableObject, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import worker, { type Room } from "../src/worker/index";
-import { fits, getLevel } from "../src/shared/levels";
+import { getLevel } from "../src/shared/levels";
 import { type ClientMessage, type GameView, type ServerMessage, VERSION } from "../src/shared/protocol";
 
 type Of<T extends ServerMessage["t"]> = Extract<ServerMessage, { t: T }>;
@@ -173,12 +173,11 @@ describe("rooms", () => {
     const { code, stub } = await newRoom();
     const a = await join(code, "token-first");
     const b = await join(code, "token-second");
-    const level = getLevel(0);
     const cells = [...a.game.cells];
     for (;;) {
-      const to = cells.findIndex((t, c) => !fits(level, t, c));
+      const to = cells.findIndex((t, c) => t !== c);
       if (to < 0) break;
-      const from = cells.findIndex((t, c) => !fits(level, t, c) && fits(level, t, to));
+      const from = cells.findIndex((t, c) => t === to);
       a.pad.send({ t: "pick", cell: from });
       a.pad.send({ t: "drop", cell: to });
       const d = await a.pad.next("dropped");

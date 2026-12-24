@@ -1,4 +1,4 @@
-import { type Level, fits, getLevel } from "./levels";
+import { type Level, getLevel, zoneCells, zoneCount, zoneDone, zoneOf } from "./levels";
 import { type GameView, type Held, MAX_PLAYERS, type Motion, type PlayerView, type Refusal, VERSION } from "./protocol";
 
 export interface Player extends PlayerView {
@@ -26,20 +26,16 @@ type Result<T> = { ok: true; value: T } | { ok: false; why: Refusal };
 const no = (why: Refusal) => ({ ok: false, why }) as const;
 const EMPTY = -1;
 
-/** Mixes the loose tiles so that none of them starts in a place where it already fits. */
+/** Mixes the loose tiles of each zone among themselves, so that none of them starts in its own place. */
 export function shuffled(level: Level, random: () => number): number[] {
   const cells = level.colors.map((_, i) => i);
-  const loose = cells.filter((i) => !level.anchors.has(i));
-  const swap = (a: number, b: number) => {
-    const t = cells[a]!;
-    cells[a] = cells[b]!;
-    cells[b] = t;
-  };
-  for (let i = loose.length - 1; i > 0; i--) swap(loose[i]!, loose[Math.floor(random() * (i + 1))]!);
-  for (let pass = 0; pass < 200; pass++) {
-    const settled = loose.filter((c) => fits(level, cells[c]!, c));
-    if (settled.length === 0) break;
-    for (const c of settled) swap(c, loose[Math.floor(random() * loose.length)]!);
+  for (let zone = 0; zone < zoneCount(level); zone++) {
+    // Swapping each tile only with earlier ones makes a single loop through all of them, so nothing stays put.
+    const loose = zoneCells(level, zone).filter((c) => !level.anchors.has(c));
+    for (let i = loose.length - 1; i > 0; i--) {
+      const [a, b] = [loose[i]!, loose[Math.floor(random() * i)]!];
+      [cells[a], cells[b]] = [cells[b]!, cells[a]!];
+    }
   }
   return cells;
 }
@@ -122,6 +118,7 @@ export class Game {
     if (tile === undefined) return no("empty");
     if (tile === EMPTY) return no("reserved");
     if (this.level.anchors.has(cell)) return no("anchor");
+    if (zoneDone(this.level, this.cells, zoneOf(this.level, cell))) return no("done");
     this.cells[cell] = EMPTY;
     player.held = { tile, home: cell };
     return { ok: true, value: { cell, tile } };
@@ -145,6 +142,7 @@ export class Game {
     if (sent === undefined) return no("empty");
     if (sent === EMPTY) return no("reserved");
     if (this.level.anchors.has(cell)) return no("anchor");
+    if (zoneOf(this.level, cell) !== zoneOf(this.level, home)) return no("zone");
     this.cells[cell] = tile;
     this.cells[home] = sent;
     player.held = null;
@@ -164,12 +162,13 @@ export class Game {
   }
 
   private checkWin() {
-    this.won = this.cells.every((tile, cell) => tile !== EMPTY && fits(this.level, tile, cell));
+    this.won = this.cells.every((tile, cell) => tile === cell);
   }
 
+  /** Everyone starts in a different quarter of the board, in the middle of a tile. */
   private startingSpot(slot: number): Motion {
     const { cols, rows } = this.level;
-    return { x: ((slot + 0.5) / MAX_PLAYERS) * cols - 0.5, y: rows - 1, vx: 0, vy: 0, rest: true };
+    return { x: Math.floor(cols * (slot % 2 ? 0.75 : 0.25)), y: Math.floor(rows * (slot === 1 || slot === 2 ? 0.75 : 0.25)), vx: 0, vy: 0, rest: true };
   }
 }
 

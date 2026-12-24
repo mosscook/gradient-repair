@@ -1,9 +1,9 @@
 import type { Rgb } from "../shared/color";
-import { type Level, getLevel } from "../shared/levels";
+import { type Level, getLevel, zoneCount, zoneDone, zoneOf } from "../shared/levels";
 import type { ClientMessage, GameView, Held, Motion, PlayerView, ServerMessage } from "../shared/protocol";
 import type { Joystick } from "./joystick";
-import { Lens } from "./lens";
-import { type Body, type Point, drift, moveBody } from "./physics";
+import { Gel, Lens } from "./lens";
+import { type Body, type Point, SETTLE, moveBody, restingPlace } from "./physics";
 import { MAX_LENSES } from "./shader";
 import type { Sound } from "./sound";
 import { Tiles } from "./tiles";
@@ -17,6 +17,8 @@ const LONGEST_GUESS = 0.12;
 /** While a finger holds a tile, the lens floats this many pixels above it so it can be seen. */
 const ABOVE_FINGER = 62;
 const LATEST = 0.6;
+/** A dragged lens moves to the middle of a tile once the finger has been still for this long, in seconds. */
+const FINGER_RESTS = 0.16;
 
 /** Something to show once a lens has reached the cell it happens in. */
 interface Pending {
@@ -46,8 +48,11 @@ export class Match {
   private sendIn = 0;
   private atRest = true;
   private goal: Point | null = null;
+  /** The middle of the tile where the lens will stop, chosen when nothing moves it anymore. */
+  private rest: Point | null = null;
   /** True while a finger is moving the lens, so reaching the goal doesn't end the trip. */
   private dragging = false;
+  private fingerStill = 0;
   /** Where the finger is on the screen while the lens floats above it. */
   private finger: Point | null = null;
   /** The tile a resting finger asked for. The lens goes there first, and then floats up. */
@@ -61,9 +66,10 @@ export class Match {
   private homeShown = 0;
   private readonly aim = [0, 0, 0];
   private readonly home = [0, 0, 0];
-  private readonly lens = new Float32Array(MAX_LENSES * 4);
-  private readonly tail = new Float32Array(MAX_LENSES * 4);
-  private readonly fill = new Float32Array(MAX_LENSES * 4);
+  private readonly mine = [0, 0, 0, 0];
+  private readonly gel = new Gel(MAX_LENSES);
+  /** Zones where every tile is in place. Nobody can change them anymore. */
+  private readonly done = new Set<number>();
 
   constructor(
     private readonly view: View,
@@ -71,6 +77,8 @@ export class Match {
     private readonly sound: Sound,
     private readonly send: (m: ClientMessage) => void,
     private readonly slot: number,
+    /** Called when a player tries to put a tile into a zone where it can't belong. */
+    private readonly onStray: () => void,
     game: GameView,
     fadeIn: boolean,
   ) {
@@ -90,14 +98,26 @@ export class Match {
     this.level = getLevel(game.level);
     this.won = game.won;
     this.cells = [...game.cells];
-    this.tiles = new Tiles(this.level, game.cells, fadeIn && !game.won, (color) => this.sound.land(brightness(color)));
-    if (game.won) this.tiles.finish(true);
+    const start = game.players.find((p) => p.slot === this.slot)?.motion ?? { x: 0, y: 0 };
+    this.tiles = new Tiles(this.level, game.cells, fadeIn && !game.won ? start : null, (color) => this.sound.land(brightness(color)));
+    this.done.clear();
+    for (let zone = 0; zone < zoneCount(this.level); zone++) {
+      if (!zoneDone(this.level, game.cells, zone)) continue;
+      this.done.add(zone);
+      this.tiles.finish(zone, null);
+    }
     this.players.clear();
+    this.rest = null;
     for (const p of game.players) this.addPlayer(p);
     this.letGo();
     this.unanswered = 0;
     this.reading = null;
     this.carrying = this.me?.held != null;
+  }
+
+  /** How many zones are finished, and how many there are. */
+  get progress(): [done: number, all: number] {
+    return [this.done.size, zoneCount(this.level)];
   }
 
   /** The tile whose color this player is looking at: the one in the gel, or a fixed one they tapped. */
@@ -146,7 +166,7 @@ export class Match {
         this.won = true;
         this.letGo();
         for (const p of this.players.values()) this.flush(p);
-        this.tiles.finish();
+        this.tiles.finishAll();
         this.sound.win();
         break;
     }
@@ -161,8 +181,10 @@ export class Match {
     this.letGo();
     this.goal = this.tiles.place(cell);
     // Fixed tiles can't be picked up, but a tap still shows what their color is called.
-    this.reading = !this.carrying && this.level.anchors.has(cell) ? cell : null;
-    if (this.reading === null) this.act(cell);
+    this.reading = !this.carrying && this.locked(cell) ? cell : null;
+    // A tile belongs somewhere in its own zone. Anywhere else, the lens only goes there to compare.
+    if (this.carrying && this.strays(cell)) this.onStray();
+    else if (this.reading === null) this.act(cell);
   }
 
   /** A finger resting on a tile takes it. If something is being carried already, the lens comes to the finger. */
@@ -175,6 +197,7 @@ export class Match {
       this.act(cell);
     }
     this.dragging = true;
+    this.fingerStill = 0;
     this.finger = { x, y };
   }
 
@@ -182,6 +205,7 @@ export class Match {
   drag(dx: number, dy: number) {
     if (!this.me || this.won) return;
     this.dragging = true;
+    this.fingerStill = 0;
     this.reading = null;
     if (this.finger) {
       this.finger.x += dx;
@@ -192,16 +216,17 @@ export class Match {
     this.goal = this.inside(this.goal.x + dx / this.view.cell, this.goal.y + dy / this.view.cell);
   }
 
-  /** The lens slides on when a finger lets go in the middle of a movement. It keeps what it carries. */
+  /** The lens slides on to a tile further along when a finger lets go in the middle of a movement. It keeps what it carries. */
   release(vx: number, vy: number) {
     const me = this.me;
     if (!this.dragging || !me) return;
     this.dragging = false;
     this.finger = null;
+    this.goal = null;
+    this.rest = null;
     const speed = Math.hypot(vx, vy) / this.view.cell;
     if (speed < 1) return;
-    this.goal = null;
-    const k = Math.min(1, 9 / speed) / this.view.cell;
+    const k = Math.min(1, 14 / speed) / this.view.cell;
     me.now.vx = vx * k;
     me.now.vy = vy * k;
   }
@@ -210,7 +235,9 @@ export class Match {
   actHere() {
     if (!this.me || this.won) return;
     const cell = this.cellAt(this.me.now);
-    if (cell >= 0) this.act(cell);
+    if (cell < 0) return;
+    if (this.carrying && this.strays(cell)) this.onStray();
+    else this.act(cell);
   }
 
   private act(cell: number) {
@@ -222,7 +249,17 @@ export class Match {
 
   /** Whether this player could take the tile in a cell, or put one there. */
   private free(cell: number) {
-    return !this.level.anchors.has(cell) && (this.cells[cell]! >= 0 || cell === this.me?.held?.home);
+    return !this.locked(cell) && !this.strays(cell) && (this.cells[cell]! >= 0 || cell === this.me?.held?.home);
+  }
+
+  private locked(cell: number) {
+    return this.level.anchors.has(cell) || this.done.has(zoneOf(this.level, cell));
+  }
+
+  /** Whether a cell is outside the zone that the carried tile came from. */
+  private strays(cell: number) {
+    const home = this.me?.held?.home;
+    return home !== undefined && zoneOf(this.level, cell) !== zoneOf(this.level, home);
   }
 
   /** Several taps can be on their way at once, so only the last answer settles what is being carried. */
@@ -232,11 +269,11 @@ export class Match {
   }
 
   private inside(x: number, y: number): Point {
-    return { x: Math.min(this.level.cols - 0.6, Math.max(-0.4, x)), y: Math.min(this.level.rows - 0.6, Math.max(-0.4, y)) };
+    return { x: Math.min(this.level.cols - 1, Math.max(0, x)), y: Math.min(this.level.rows - 1, Math.max(0, y)) };
   }
 
   private refuse() {
-    this.me?.lens.jiggle(1);
+    this.me?.lens.jiggle();
     this.sound.nope();
   }
 
@@ -249,10 +286,11 @@ export class Match {
     p.held = { tile, home: cell };
     if (slot === this.slot) this.answered();
     this.later(p, cell, () => {
-      if (slot === this.slot && this.fetching === cell) this.fetching = null;
-      this.tiles.soak(cell, tile);
-      p.lens.absorb(this.tiles.color(tile));
       if (slot === this.slot) this.sound.pick(brightness(this.tiles.color(tile)));
+      p.lens.take(this.tiles.color(tile), () => {
+        if (slot === this.slot && this.fetching === cell) this.fetching = null;
+        this.tiles.soak(cell, tile);
+      });
     });
   }
 
@@ -260,13 +298,21 @@ export class Match {
     const p = this.players.get(m.slot);
     this.cells[m.cell] = m.tile;
     if (m.sent !== null) this.cells[m.home] = m.sent;
-    const show = () => {
+    const zone = zoneOf(this.level, m.cell);
+    const finished = !this.done.has(zone) && zoneDone(this.level, this.cells, zone);
+    if (finished) this.done.add(zone);
+    const pour = () => {
       this.tiles.pour(m.cell, m.tile, m.sent);
       if (m.sent !== null) this.tiles.fly(m.sent, m.cell, m.home);
-      p?.lens.release();
-      if (m.slot === this.slot) this.sound.drop(brightness(this.tiles.color(m.tile)));
+      if (!finished) return;
+      this.tiles.finish(zone, m.cell);
+      if (!this.won) this.sound.zone();
     };
-    if (!p) return show();
+    if (!p) return pour();
+    const show = () => {
+      if (m.slot === this.slot) this.sound.drop(brightness(this.tiles.color(m.tile)));
+      p.lens.give(pour);
+    };
     p.held = null;
     if (m.slot === this.slot) this.answered();
     this.later(p, m.cell, show);
@@ -279,7 +325,7 @@ export class Match {
 
   /** Shows what a player did as soon as their lens is over the cell, in the order it happened. */
   private reveal(p: Player) {
-    for (let next = p.pending[0]; next; next = p.pending[0]) {
+    for (let next = p.pending[0]; next && !p.lens.busy; next = p.pending[0]) {
       const at = this.tiles.place(next.cell);
       const near = Math.hypot(at.x - p.lens.position.x, at.y - p.lens.position.y) < 0.6;
       if (!near && this.clock < next.by) return;
@@ -289,13 +335,18 @@ export class Match {
   }
 
   private flush(p: Player | undefined) {
-    for (const next of p?.pending.splice(0) ?? []) next.show();
+    if (!p) return;
+    p.lens.finish();
+    for (const next of p.pending.splice(0)) {
+      next.show();
+      p.lens.finish();
+    }
   }
 
   private addPlayer(view: PlayerView) {
     const { x, y, vx, vy } = view.motion;
     const lens = new Lens({ x, y });
-    if (view.held) lens.absorb(this.tiles.color(view.held.tile), true);
+    if (view.held) lens.hold(this.tiles.color(view.held.tile));
     const mine = view.slot === this.slot;
     this.players.set(view.slot, { lens, held: view.held, now: { x, y, vx, vy }, track: mine ? null : [{ ...view.motion, at: this.clock }], pending: [] });
   }
@@ -315,23 +366,22 @@ export class Match {
       this.steer(me.now, dt);
       this.share(me.now, dt);
     }
-    this.lens.fill(0);
-    this.tail.fill(0);
-    this.fill.fill(0);
+    this.gel.clear();
     for (const [slot, p] of this.players) {
       if (p.track) this.trace(p.now, p.track);
-      p.lens.update(p.now, this.clock, dt);
+      p.lens.update(p.now, dt);
       this.reveal(p);
-      p.lens.write(slot, this.lens, this.tail, this.fill);
+      p.lens.write(slot, this.gel);
     }
     this.tiles.update(dt);
     this.point(me, dt);
   }
 
   draw() {
-    const { cols, rows } = this.level;
-    const { inner, outer, melt, drop, dropColor } = this.tiles;
-    this.view.draw({ cols, rows, inner, outer, melt, time: this.clock, aim: this.aim, home: this.home, lens: this.lens, tail: this.tail, fill: this.fill, drop, dropColor });
+    const { cols, rows, zone } = this.level;
+    const { inner, outer, target, drop, dropColor } = this.tiles;
+    const { lens, shape, mood, fill } = this.gel;
+    this.view.draw({ cols, rows, zone, inner, outer, target, aim: this.aim, home: this.home, mine: this.mine, lens, shape, mood, fill, drop, dropColor });
   }
 
   private steer(body: Body, dt: number) {
@@ -345,14 +395,20 @@ export class Match {
     }
     // A lens with something to take or put down goes there first, even if the next tap is already somewhere else.
     const errand = this.fetching ?? (pushing ? undefined : this.me?.pending[0]?.cell);
-    const goal = errand === undefined ? this.goal : this.tiles.place(errand);
+    this.fingerStill = this.dragging ? this.fingerStill + dt : 0;
+    let goal = errand === undefined ? this.goal : this.tiles.place(errand);
+    let pull: number | undefined;
+    if (!goal && !pushing) {
+      // Nothing is moving the lens anymore, so it glides into the middle of a tile.
+      goal = this.rest ??= restingPlace(body, this.level);
+      pull = SETTLE;
+    } else this.rest = null;
+    if (goal && !this.rest && this.fingerStill > FINGER_RESTS) goal = this.inside(Math.round(goal.x), Math.round(goal.y));
 
     this.spare = Math.min(0.1, this.spare + dt);
     while (this.spare >= STEP) {
       this.spare -= STEP;
-      moveBody(body, stick, goal, this.level, STEP);
-      if (goal || pushing) continue;
-      for (const p of this.players.values()) if (p.track) drift(body, p.now, STEP);
+      moveBody(body, stick, goal, this.level, STEP, pull);
     }
 
     // The camera comes along while this player is moving, and otherwise stays where two fingers left it.
@@ -361,8 +417,9 @@ export class Match {
     else if (this.goal) this.view.follow(this.goal, this.dragging ? 0.26 : 0.12, dt);
     else if (pushing || Math.hypot(body.vx, body.vy) > 0.4) this.view.follow(body, 0.3, dt);
 
-    const there = this.goal && Math.hypot(this.goal.x - body.x, this.goal.y - body.y) < 0.01 && Math.hypot(body.vx, body.vy) < 0.05;
-    if (there && !this.dragging) this.goal = null;
+    if (!goal || Math.hypot(goal.x - body.x, goal.y - body.y) > 0.004 || Math.hypot(body.vx, body.vy) > 0.04) return;
+    Object.assign(body, { x: goal.x, y: goal.y, vx: 0, vy: 0 });
+    if (!this.dragging) this.goal = null;
   }
 
   /** Outlines the cell under this player's lens and, while carrying, the spot kept for its tile. */
@@ -383,7 +440,16 @@ export class Match {
       this.home[1] = y;
     }
     this.homeShown += ((me?.held ? 1 : 0) - this.homeShown) * ease;
-    this.home[2] = this.homeShown;
+    // Right above the empty spot, one outline is enough.
+    this.home[2] = cell === me?.held?.home ? 0 : this.homeShown;
+    if (me?.held) {
+      const { cols, zone } = this.level;
+      const middle = (at: number) => (Math.floor(at / zone) + 0.5) * zone - 0.5;
+      this.mine[0] = middle(me.held.home % cols);
+      this.mine[1] = middle(Math.floor(me.held.home / cols));
+      this.mine[2] = zone / 2;
+    }
+    this.mine[3] = this.homeShown;
   }
 
   /** Tells the others where this lens is, but only while it moves. */

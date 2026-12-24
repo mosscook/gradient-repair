@@ -102,11 +102,9 @@ const slide = async (from, to, steps = 10) => {
     await first.waitForTimeout(16);
   }
 };
-const loose = await first.evaluate(() => {
-  const m = window.playtest.match();
-  return m.cells.map((_, c) => c).filter((c) => !m.level.anchors.has(c));
-});
-const [a, b, c] = [loose[0], loose[5], loose[7]];
+// Three loose tiles of one zone near the middle of level 1, its first fixed corner, and a tile of the zone next to it.
+const [corner, a, b, c, stray] = [[4, 4], [5, 4], [4, 6], [6, 6], [9, 5]].map(([x, y]) => y * 16 + x);
+const centered = (p) => Math.abs(p.x - Math.round(p.x)) < 0.03 && Math.abs(p.y - Math.round(p.y)) < 0.03;
 const start = (await state(first)).cells;
 
 await tap(...(await screen(a)));
@@ -116,10 +114,15 @@ await first.waitForTimeout(500);
 check((await player(pads[2], 0)).held?.tile === start[a], "tapping a tile picks it up, and friends see it");
 await shoot(first, "4-holding");
 const card = async () => ((await first.locator("#name.on").count()) ? (await first.locator("#name .names").innerText()).split("\n").filter(Boolean) : []);
+await first.waitForSelector("#name.on");
 const held = await card();
 check(held.length === 2, `holding a tile shows both names: ${held.join(" / ")}`);
 await first.tap("#save");
 check((await first.textContent("#save")) === "Saved", "one tap saves the color");
+await tap(...(await screen(stray)));
+await first.waitForTimeout(700);
+const visiting = await player(first, 0);
+check(visiting.held !== null && Math.round(visiting.x) === 9 && (await first.textContent("#toast")).includes("outlined square"), "a tile can visit another zone, but it can't be put down there");
 await tap(...(await screen(b)));
 await first.waitForTimeout(380);
 await shoot(first, "5-swapping");
@@ -133,7 +136,7 @@ await first.waitForTimeout(500);
 now = await state(first);
 check(now.cells[b] === start[a] && !now.players.some((p) => p.held), "two quick taps on one tile pick it up and put it back");
 
-await tap(...(await screen(0)));
+await tap(...(await screen(corner)));
 await first.waitForTimeout(400);
 check((await card()).length === 2 && (await player(first, 0)).held === null, "tapping a fixed tile shows its names without picking it up");
 await first.tap("#save");
@@ -157,6 +160,7 @@ await touch("touchEnd");
 await first.waitForTimeout(700);
 const landed = await player(first, 0);
 check(landed.x - swiped.x > 0.6 && landed.y < swiped.y - 0.3 && landed.held === null, "dragging anywhere on the board moves the lens and picks up nothing");
+check(centered(landed), "the lens comes to rest in the middle of a tile");
 
 const spot = await screen(c);
 const beforeHold = (await state(first)).cells;
@@ -168,7 +172,7 @@ await shoot(first, "6-comparing");
 const comparing = await player(first, 0);
 const finger = await first.evaluate(([x, y]) => window.playtest.view.toBoard(x, y), [spot[0] - 170, spot[1] - 60]);
 check(comparing.held?.tile === beforeHold[c], "resting a finger on a tile picks it up");
-check(Math.abs(comparing.x - finger.x) < 0.1 && finger.y - comparing.y > 0.2, "the tile then floats just above the finger");
+check(Math.abs(comparing.x - finger.x) < 0.6 && finger.y - comparing.y > 0.2 && centered(comparing), "the tile then floats just above the finger, over the middle of a tile");
 await touch("touchEnd");
 await first.waitForTimeout(400);
 check((await player(first, 0)).held !== null, "letting go keeps the tile in the gel");
@@ -209,8 +213,9 @@ await tap(...(await screen(a)));
 await first.waitForTimeout(500);
 
 // Everyone plays. Each robot finds a tile that is out of place and takes it home by tapping.
+// After level 1 they skip the tapping and the flying, because big boards hold up to a thousand tiles.
 for (const page of pads) {
-  await page.evaluate(() => {
+  await page.evaluate((levels) => {
     const { view, match } = window.playtest;
     let restUntil = 0;
     let carriedSince = 0;
@@ -222,10 +227,24 @@ for (const page of pads) {
       const m = match();
       const now = performance.now();
       if (!m?.me || m.won || m.unanswered || now < restUntil) return;
-      const { anchors } = m.level;
+      const { anchors, index } = m.level;
       const { held } = m.me;
       const wrong = m.cells.map((_, c) => c).filter((c) => !anchors.has(c) && m.cells[c] >= 0 && m.cells[c] !== c);
-      restUntil = now + 260 + Math.random() * 200;
+      if (index > 0 && index < levels) {
+        if (held) {
+          // Another robot was holding the tile that sat in the right place.
+          m.send({ t: "drop", cell: held.home });
+          m.unanswered++;
+          return;
+        }
+        const to = wrong.find((c) => c % 4 === m.mySlot && m.cells.includes(c)) ?? wrong.find((c) => m.cells.includes(c));
+        if (to === undefined) return;
+        m.send({ t: "pick", cell: m.cells.indexOf(to) });
+        m.send({ t: "drop", cell: to });
+        m.unanswered += 2;
+        return;
+      }
+      restUntil = now + 120 + Math.random() * 120;
       if (!held) {
         const from = wrong[Math.floor(Math.random() * wrong.length)];
         if (from !== undefined) tapCell(m, from);
@@ -236,15 +255,34 @@ for (const page of pads) {
         tapCell(m, held.home);
         restUntil = now + 300 + Math.random() * 1800;
       }
-    }, 40);
-  });
+    }, 25);
+  }, levels);
 }
 await first.waitForTimeout(1300);
 await shoot(pads[1], "8-everyone");
+const finished = await first.waitForFunction(() => [...window.playtest.match().done].find((zone) => zone > 3) ?? null, null, { timeout: 60000 });
+const zone = await finished.jsonValue();
+await pads[2].evaluate(() => clearInterval(window.robot));
+await pads[2].waitForTimeout(1200);
+const locked = await pads[2].evaluate((zone) => {
+  const { view, match } = window.playtest;
+  const m = match();
+  if (m.me.held) m.tap(...Object.values(view.toScreen(m.me.held.home % 16, Math.floor(m.me.held.home / 16))));
+  const cell = Math.floor(zone / 4) * 64 + 16 + (zone % 4) * 4 + 1;
+  return new Promise((done) =>
+    setTimeout(() => {
+      const p = view.toScreen(cell % 16, Math.floor(cell / 16));
+      m.tap(p.x, p.y);
+      setTimeout(() => done(m.me.held === null && m.lookingAt === cell), 600);
+    }, 600),
+  );
+}, zone);
+check(locked, "a finished zone is locked, and still shows the names of its colors");
+await shoot(pads[2], "8-finished-zone");
 for (let n = 0; n < levels; n++) {
   const began = Date.now();
   const done = await first
-    .waitForFunction((n) => window.playtest.match().level.index === n && window.playtest.match().won, n, { timeout: 25000 + n * 5000 })
+    .waitForFunction((n) => window.playtest.match().level.index === n && window.playtest.match().won, n, { timeout: 90000 })
     .catch(() => null);
   if (!done) {
     await shoot(first, "stuck");

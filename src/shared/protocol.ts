@@ -5,7 +5,7 @@ export const MAX_PLAYERS = 4;
  * from before an update then reloads itself instead of showing different colors than
  * the server is checking.
  */
-export const VERSION = 3;
+export const VERSION = 4;
 
 /** Room codes leave out vowels, so they never spell a word, and letters that look alike. */
 export const CODE_LETTERS = "BCDFGHJKLMNPQRSTVWXZ";
@@ -48,7 +48,7 @@ export type ClientMessage =
   | { t: "drop"; cell: number }
   | { t: "shuffle" };
 
-export type Refusal = "anchor" | "reserved" | "empty" | "busy";
+export type Refusal = "anchor" | "reserved" | "empty" | "busy" | "zone" | "done";
 
 export type ServerMessage =
   /** The first message on every connection. The page answers with "join". */

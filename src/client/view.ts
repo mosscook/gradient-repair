@@ -14,12 +14,15 @@ export interface Picture {
   /** Four numbers for each cell. See the shader for what they mean. */
   inner: Float32Array;
   outer: Float32Array;
-  melt: number;
-  time: number;
-  aim: ArrayLike<number>;
-  home: ArrayLike<number>;
+  /** The finished colors, and how far each tile has melted into them. */
+  target: Float32Array;
+  zone: number;
+  mine: number[];
+  aim: number[];
+  home: number[];
   lens: Float32Array;
-  tail: Float32Array;
+  shape: Float32Array;
+  mood: Float32Array;
   fill: Float32Array;
   drop: Float32Array;
   dropColor: Float32Array;
@@ -27,6 +30,8 @@ export interface Picture {
 
 /** How large a cell can get by zooming in, in CSS pixels. Any board can be shown at twice its size at least. */
 const LARGEST_CELL = 230;
+/** Large boards start zoomed in this far, so that a finger can hit a tile. */
+const EASY_CELL = 46;
 
 /** The canvas, and the camera over the board: where it is and how far it is zoomed in. */
 export class View {
@@ -68,14 +73,14 @@ export class View {
     gl.linkProgram(program);
     gl.useProgram(program);
     this.at.clear();
-    for (const name of ["uCenter", "uScreen", "uCell", "uSize", "uInner", "uOuter", "uMelt", "uTime", "uAim", "uHome", "uLens", "uTail", "uFill", "uDrop", "uDropColor"]) {
+    for (const name of ["uCenter", "uScreen", "uCell", "uSize", "uInner", "uOuter", "uTarget", "uZone", "uMine", "uAim", "uHome", "uLens", "uShape", "uMood", "uFill", "uDrop", "uDropColor"]) {
       this.at.set(name, gl.getUniformLocation(program, name));
     }
     gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
     gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
     gl.enableVertexAttribArray(0);
     gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
-    this.textures = [0, 1].map((unit) => {
+    this.textures = [0, 1, 2].map((unit) => {
       const t = gl.createTexture();
       gl.activeTexture(gl.TEXTURE0 + unit);
       gl.bindTexture(gl.TEXTURE_2D, t);
@@ -87,6 +92,7 @@ export class View {
     });
     gl.uniform1i(this.at.get("uInner")!, 0);
     gl.uniform1i(this.at.get("uOuter")!, 1);
+    gl.uniform1i(this.at.get("uTarget")!, 2);
   }
 
   /** Chooses the board to look at and the part of the screen it has to itself. */
@@ -108,7 +114,7 @@ export class View {
     }
     const roomW = Math.max(100, w - this.insets.left - this.insets.right);
     const roomH = Math.max(100, h - this.insets.top - this.insets.bottom);
-    this.fitted = Math.min(roomW / this.cols, roomH / this.rows, 165);
+    this.fitted = Math.min(roomW / this.cols, roomH / this.rows);
     this.settle();
   }
 
@@ -146,6 +152,14 @@ export class View {
     this.zoom = Math.min(Math.max(2, LARGEST_CELL / this.fitted), Math.max(1, this.zoom * scale));
     this.x = under.x - (x - this.width / 2) / this.cell;
     this.y = under.y - (y - this.height / 2) / this.cell;
+    this.settle();
+  }
+
+  /** Opens a new board around a point, close enough to play. */
+  start(x: number, y: number) {
+    this.zoom = Math.max(1, EASY_CELL / this.fitted);
+    this.x = x;
+    this.y = y;
     this.settle();
   }
 
@@ -187,7 +201,7 @@ export class View {
     if (gl.isContextLost()) return;
     const ratio = this.canvas.width / this.width;
     gl.viewport(0, 0, this.canvas.width, this.canvas.height);
-    [p.inner, p.outer].forEach((data, unit) => {
+    [p.inner, p.outer, p.target].forEach((data, unit) => {
       gl.activeTexture(gl.TEXTURE0 + unit);
       gl.bindTexture(gl.TEXTURE_2D, this.textures[unit]!);
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, p.cols, p.rows, 0, gl.RGBA, gl.FLOAT, data);
@@ -196,12 +210,13 @@ export class View {
     gl.uniform2f(at.get("uScreen")!, this.canvas.width, this.canvas.height);
     gl.uniform1f(at.get("uCell")!, this.cell * ratio);
     gl.uniform2f(at.get("uSize")!, p.cols, p.rows);
-    gl.uniform1f(at.get("uMelt")!, p.melt);
-    gl.uniform1f(at.get("uTime")!, p.time);
-    gl.uniform3fv(at.get("uAim")!, p.aim as Float32List);
-    gl.uniform3fv(at.get("uHome")!, p.home as Float32List);
+    gl.uniform1f(at.get("uZone")!, p.zone);
+    gl.uniform4fv(at.get("uMine")!, p.mine);
+    gl.uniform3fv(at.get("uAim")!, p.aim.slice(0, 3));
+    gl.uniform3fv(at.get("uHome")!, p.home.slice(0, 3));
     gl.uniform4fv(at.get("uLens")!, p.lens.subarray(0, MAX_LENSES * 4));
-    gl.uniform4fv(at.get("uTail")!, p.tail.subarray(0, MAX_LENSES * 4));
+    gl.uniform4fv(at.get("uShape")!, p.shape.subarray(0, MAX_LENSES * 4));
+    gl.uniform4fv(at.get("uMood")!, p.mood.subarray(0, MAX_LENSES * 4));
     gl.uniform4fv(at.get("uFill")!, p.fill.subarray(0, MAX_LENSES * 4));
     gl.uniform4fv(at.get("uDrop")!, p.drop.subarray(0, MAX_DROPS * 4));
     gl.uniform3fv(at.get("uDropColor")!, p.dropColor.subarray(0, MAX_DROPS * 3));

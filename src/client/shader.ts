@@ -22,33 +22,30 @@ uniform float uCell;       // pixels per cell
 uniform vec2 uSize;        // columns and rows
 uniform sampler2D uInner;  // rgb: the color growing in or shrinking away. a: how far it reaches
 uniform sampler2D uOuter;  // rgb: the color around it. a: 1 for a tile that is fixed
-uniform float uMelt;       // 0: tiles, 1: one smooth gradient
-uniform float uTime;
+uniform sampler2D uTarget; // rgb: the color that belongs here. a: how far the tile has melted into the finished gradient
+uniform float uZone;       // tiles across one zone
+uniform vec4 uMine;        // middle of the zone the carried tile belongs to, half its size, and how visible its outline is
 uniform vec3 uAim;         // cell under this player's lens, and how visible its outline is
 uniform vec3 uHome;        // this player's empty spot, the same way
-uniform vec4 uLens[${MAX_LENSES}];   // head xy, first follower xy
-uniform vec4 uTail[${MAX_LENSES}];   // last follower xy, size, wobble
-uniform vec4 uFill[${MAX_LENSES}];   // absorbed color, and how full the lens is
+uniform vec4 uLens[${MAX_LENSES}];   // head xy, follower xy
+uniform vec4 uShape[${MAX_LENSES}];  // stretch (as a direction at twice its angle), radius, and how square it is
+uniform vec4 uMood[${MAX_LENSES}];   // turn, how uneven the outline is, how visible the rim is
+uniform vec4 uFill[${MAX_LENSES}];   // carried color, and the radius it fills
 uniform vec4 uDrop[${MAX_DROPS}];    // xy, radius, height
 uniform vec3 uDropColor[${MAX_DROPS}];
 out vec4 color;
 
-const float GOO = 10.0;
+const float GOO = 20.0;
 
 float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
 
-vec3 tileAt(vec2 cell) {
-  ivec2 c = ivec2(clamp(cell, vec2(0.0), uSize - 1.0));
-  vec4 inner = texelFetch(uInner, c, 0);
-  return inner.rgb;
-}
+vec3 target(vec2 cell) { return texelFetch(uTarget, ivec2(clamp(cell, vec2(0.0), uSize - 1.0)), 0).rgb; }
 
 /** The finished board as one unbroken gradient. */
 vec3 melted(vec2 p) {
-  vec2 q = clamp((p + 0.5) * (uSize - 1.0) / uSize, vec2(0.0), uSize - 1.0);
-  vec2 c = floor(q);
-  vec2 f = q - c;
-  return mix(mix(tileAt(c), tileAt(c + vec2(1, 0)), f.x), mix(tileAt(c + vec2(0, 1)), tileAt(c + vec2(1, 1)), f.x), f.y);
+  vec2 c = floor(p);
+  vec2 f = p - c;
+  return mix(mix(target(c), target(c + vec2(1, 0)), f.x), mix(target(c + vec2(0, 1)), target(c + vec2(1, 1)), f.x), f.y);
 }
 
 float roundedBox(vec2 p, vec2 half_, float r) {
@@ -77,15 +74,22 @@ vec3 board(vec2 p, float px) {
     float reach = mix(length(q), square, inner.a / 0.62);
     c = mix(inner.rgb, outer.rgb, smoothstep(inner.a - 0.03 - px, inner.a + px, reach));
   }
-  if (uMelt > 0.0) c = mix(c, melted(p), uMelt);
+  float melt = texelFetch(uTarget, ivec2(cell), 0).a;
+  if (melt > 0.0) c = mix(c, melted(p), melt);
 
   if (outer.a > 0.5) {
     float lum = dot(c, vec3(0.21, 0.72, 0.07));
     float dot_ = 1.0 - smoothstep(0.045 - px, 0.045 + px, length(q));
-    c = mix(c, lum > 0.2 ? vec3(0.0) : vec3(1.0), dot_ * 0.45 * (1.0 - uMelt) * smoothstep(0.1, 0.5, inner.a));
+    c = mix(c, lum > 0.2 ? vec3(0.0) : vec3(1.0), dot_ * 0.45 * (1.0 - melt) * smoothstep(0.1, 0.5, inner.a));
   }
 
+  // A hairline where two zones meet. It goes away with the tiles.
+  vec2 seam = abs(fract((p + 0.5) / uZone + 0.5) - 0.5) * uZone;
+  c = mix(c, vec3(0.0), 0.42 * (1.0 - melt) * (1.0 - smoothstep(px * 0.5, px * 2.2, min(seam.x, seam.y))));
+
   float line = max(px * 1.6, 0.022);
+  float mine = abs(roundedBox(p - uMine.xy, vec2(uMine.z), 0.12)) - max(px * 1.3, 0.02);
+  c = mix(c, vec3(1.0), (1.0 - smoothstep(0.0, px * 1.5, mine)) * uMine.w * 0.75);
   float home = abs(roundedBox(p - uHome.xy, vec2(0.36), 0.14)) - line * 0.5;
   c = mix(c, vec3(0.62), (1.0 - smoothstep(0.0, px * 1.5, home)) * uHome.z * 0.5);
   float aim = abs(roundedBox(p - uAim.xy, vec2(0.485), 0.1) + line * 0.5) - line * 0.5;
@@ -94,27 +98,32 @@ vec3 board(vec2 p, float px) {
   return mix(c, floorColor(p), smoothstep(-px, px, edge));
 }
 
+/** How far a point is from the middle of a lens, measured in the lens's own stretched and squared shape. */
+float reach(int i, vec2 a) {
+  vec2 q = uShape[i].xy;
+  float m = length(q);
+  // Longer one way and thinner the other, so the amount of gel stays the same.
+  if (m > 1e-4) a = cosh(m) * a - sinh(m) / m * vec2(q.x * a.x + q.y * a.y, q.y * a.x - q.x * a.y);
+  vec2 s = a * a * a;
+  return mix(length(a), pow(dot(s, s), 1.0 / 6.0), uShape[i].w);
+}
+
 /** Distance to the gel, which flows together wherever two lenses meet. xy is the way out, z the distance. */
 vec3 gel(vec2 p) {
   float sum = 0.0;
   vec2 way = vec2(0.0);
   for (int i = 0; i < ${MAX_LENSES}; i++) {
-    float size = uTail[i].z;
+    float size = uShape[i].z;
     if (size <= 0.001) continue;
     vec2 a = p - uLens[i].xy;
-    if (dot(a, a) > 9.0) continue;
+    if (dot(a, a) > 9.0 * max(1.0, size)) continue;
     vec2 b = p - uLens[i].zw;
-    vec2 c = p - uTail[i].xy;
-    float angle = atan(a.y, a.x);
-    float seed = float(i) * 1.7;
-    float wave = sin(angle * 2.0 + uTime * 0.9 + seed) * 0.012 + sin(angle * 3.0 - uTime * 0.7 + seed) * 0.010;
-    wave += uTail[i].w * sin(angle * 2.0 + uTime * 17.0) * 0.5;
-    float la = length(a), lb = length(b), lc = length(c);
-    float wa = exp(-GOO * (la - (0.43 + wave) * size));
-    float wb = exp(-GOO * (lb - 0.31 * size));
-    float wc = exp(-GOO * (lc - 0.17 * size));
-    sum += wa + wb + wc;
-    way += wa * a / max(la, 1e-4) + wb * b / max(lb, 1e-4) + wc * c / max(lc, 1e-4);
+    float angle = atan(a.y, a.x) - uMood[i].x;
+    float uneven = uMood[i].y * (0.10 * cos(2.0 * angle) + 0.055 * cos(3.0 * angle + uMood[i].x * 1.6));
+    float wa = exp(-GOO * (reach(i, a) - size * (1.0 + uneven)));
+    float wb = exp(-GOO * (length(b) - size * 0.62));
+    sum += wa + wb;
+    way += wa * a / max(length(a), 1e-4) + wb * b / max(length(b), 1e-4);
   }
   if (sum <= 0.0) return vec3(0.0, 1.0, 9.0);
   return vec3(way / sum, -log(sum) / GOO);
@@ -149,48 +158,44 @@ void main() {
   float px = 0.75 / uCell;
   vec3 c = board(p, px);
 
+  // The nearest lens decides how visible the rim is, and how thick.
   float near = 9.0;
-  for (int i = 0; i < ${MAX_LENSES}; i++) if (uTail[i].z > 0.001) near = min(near, min(distance(p, uLens[i].xy), distance(p, uTail[i].xy)));
-  if (near < 1.5) {
-    // The shadow falls down and to the right, with the soft bright spot that light makes through a lens.
-    float under = gel(p - vec2(0.10, 0.19)).z;
-    c *= 1.0 - 0.46 * (1.0 - smoothstep(-0.20, 0.26, under));
-    c *= 1.0 + 0.42 * (1.0 - smoothstep(-0.36, -0.12, under));
+  float seen = 0.0;
+  float size = 0.25;
+  for (int i = 0; i < ${MAX_LENSES}; i++) {
+    if (uShape[i].z <= 0.001) continue;
+    float d = min(distance(p, uLens[i].xy), distance(p, uLens[i].zw)) - uShape[i].z;
+    if (d < near) { near = d; seen = uMood[i].z; size = uShape[i].z; }
+  }
+  if (near < 0.8 * max(1.0, size)) {
+    float lift = clamp(size * 3.0, 0.5, 2.0);
+    float under = gel(p - vec2(0.045, 0.085) * lift).z;
+    c *= 1.0 - 0.42 * seen * (1.0 - smoothstep(-0.10 * lift, 0.12 * lift, under));
   }
   c = drops(c, p, px);
 
-  if (near < 1.3) {
+  if (near < 0.7 * max(1.0, size)) {
     vec3 g = gel(p);
     float d = g.z;
     if (d < px * 2.0) {
       vec2 way = g.xy;
-      float depth = clamp(-d / 0.42, 0.0, 1.0);
-      float rim = 1.0 - depth;
-      vec3 n = normalize(vec3(way * (0.25 * rim + 2.6 * pow(rim, 4.0)), 1.0));
+      // Only the rim does anything to the light. The middle is as clear as air, so colors can be judged through it.
+      float rim = 1.0 - clamp(-d / clamp(size * 0.5, 0.11, 0.4), 0.0, 1.0);
+      vec2 bend = way * size * (0.30 * rim * rim);
+      vec3 look = vec3(board(p - bend * 0.9, px).r, board(p - bend, px).g, board(p - bend * 1.1, px).b);
 
-      // Look through the gel. The rim bends the most, and bends blue a little more than red.
-      vec2 bend = way * (0.09 * rim + 0.12 * pow(rim, 3.0));
-      vec3 seen = vec3(board(p - bend * 0.93, px).r, board(p - bend, px).g, board(p - bend * 1.08, px).b);
-      seen = seen * 1.04 + 0.018;
-
-      // The absorbed color sits in the middle, flat and exact, so it can be compared with the tiles.
       for (int i = 0; i < ${MAX_LENSES}; i++) {
-        if (uFill[i].a <= 0.001 || uTail[i].z <= 0.001) continue;
-        vec2 mid = mix(uLens[i].xy, uLens[i].zw, 0.35);
-        vec2 q = p - mid;
-        float angle = atan(q.y, q.x);
-        float r = 0.40 * sqrt(uFill[i].a) * uTail[i].z * (1.0 + 0.02 * sin(angle * 3.0 + uTime * 1.1) + 0.5 * uTail[i].w * sin(angle * 2.0 + uTime * 17.0 + 1.0));
-        // Around it, the gel itself takes on a tint.
-        seen = mix(seen, uFill[i].rgb, 0.6 * uFill[i].a * (1.0 - smoothstep(0.40, 0.62, length(q))));
-        seen = mix(seen, uFill[i].rgb, 1.0 - smoothstep(r - 0.045, r + 0.02, length(q)));
+        if (uFill[i].a <= 0.001 || uShape[i].z <= 0.001) continue;
+        float within = reach(i, p - uLens[i].xy);
+        look = mix(look, uFill[i].rgb, 1.0 - smoothstep(uFill[i].a - px, uFill[i].a + px + 0.012, within));
       }
 
-      vec3 light = normalize(vec3(-0.45, -0.78, 0.75));
-      float glow = pow(rim, 2.2) * max(0.0, dot(way, vec2(0.5, 0.86)));
-      vec3 gelColor = seen * (1.0 - 0.20 * pow(rim, 3.0)) + seen * glow * 0.55 + 0.05 * glow;
-      gelColor += 0.17 * pow(rim, 3.0) * (0.35 + 0.65 * max(0.0, dot(way, vec2(-0.5, -0.86))));
-      gelColor += 0.85 * pow(max(0.0, dot(n, normalize(light + vec3(0.0, 0.0, 1.0)))), 90.0) * smoothstep(0.25, 0.6, rim);
-      c = mix(c, gelColor, 1.0 - smoothstep(-px, px, d));
+      float fresnel = pow(rim, 2.6);
+      float lit = 0.62 + 0.38 * dot(way, normalize(vec2(-0.5, -0.86)));
+      look = mix(look, vec3(1.0), 0.80 * seen * fresnel * lit);
+      float glint = smoothstep(0.90, 0.99, dot(way, normalize(vec2(-0.55, -0.84)))) * smoothstep(0.35, 0.6, rim) * (1.0 - smoothstep(0.75, 0.95, rim));
+      look = mix(look, vec3(1.0), 0.8 * seen * glint);
+      c = mix(c, look, 1.0 - smoothstep(-px, px, d));
     }
   }
 

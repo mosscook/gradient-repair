@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { type Body, type Point, drift, moveBody, topSpeed } from "../src/client/physics";
+import { type Body, type Point, SETTLE, moveBody, restingPlace, topSpeed } from "../src/client/physics";
 
 const arena = { cols: 8, rows: 6 };
 const DT = 1 / 120;
@@ -15,18 +15,32 @@ function run(b: Body, stick: Point, goal: Point | null, seconds: number, each = 
 }
 
 describe("the joystick", () => {
-  it("speeds a lens up, keeps it under the limit, and lets it glide to a stop", () => {
+  it("speeds a lens up and keeps it under the limit", () => {
     const b = body(0);
     run(b, { x: 1, y: 0 }, null, 0.2);
     const early = b.vx;
     run(b, { x: 1, y: 0 }, null, 0.6);
     expect(b.vx).toBeGreaterThan(early);
     expect(speed(b)).toBeLessThanOrEqual(topSpeed(arena) + 0.1);
-    const x = b.x;
-    run(b, STILL, null, 2);
-    expect(speed(b)).toBe(0);
-    expect(b.x - x).toBeGreaterThan(0.4);
-    expect(b.x - x).toBeLessThan(2.5);
+  });
+
+  it("lets a lens glide on into the middle of a tile", () => {
+    for (const push of [{ x: 1, y: 0.4 }, { x: -0.3, y: 0.7 }, { x: 0.2, y: 0 }]) {
+      const b = body(3.3, 2.6);
+      run(b, push, null, 0.35);
+      const { x } = b;
+      const faster = speed(b);
+      let furthest = 0;
+      const rest = restingPlace(b, arena);
+      for (let t = 0; t < 0.7; t += DT) {
+        moveBody(b, STILL, rest, arena, DT, SETTLE);
+        furthest = Math.max(furthest, speed(b));
+      }
+      expect(Math.abs(b.x - Math.round(b.x)) + Math.abs(b.y - Math.round(b.y))).toBeLessThan(0.03);
+      expect(Math.sign(b.x - x) * Math.sign(push.x)).toBeGreaterThanOrEqual(0);
+      // It never lurches forward to reach the tile.
+      expect(furthest).toBeLessThan(faster + 1.6);
+    }
   });
 
   it("never pushes a lens off the board", () => {
@@ -56,22 +70,5 @@ describe("a goal", () => {
     const b = body();
     run(b, { x: 1, y: 0 }, { x: 1, y: 1 }, 1);
     expect(b.x).toBeCloseTo(1, 1);
-  });
-});
-
-describe("friends", () => {
-  it("never block a tile: a lens can stop right on top of another one", () => {
-    const b = body(1);
-    run(b, STILL, { x: 3, y: 3 }, 1, () => {});
-    expect(Math.hypot(b.x - 3, b.y - 3)).toBeLessThan(0.05);
-  });
-
-  it("drift apart at rest until they only just touch", () => {
-    const b = body(3.1);
-    const friend = { x: 3, y: 3 };
-    run(b, STILL, null, 3, () => drift(b, friend, DT));
-    const apart = Math.hypot(b.x - friend.x, b.y - friend.y);
-    expect(apart).toBeGreaterThan(0.6);
-    expect(apart).toBeLessThan(1.3);
   });
 });
